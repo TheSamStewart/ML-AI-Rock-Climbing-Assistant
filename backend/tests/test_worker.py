@@ -905,3 +905,92 @@ def test_payload_with_types_survives_celery_json_round_trip():
 
     assert build_coaching_payload(json.loads(json.dumps(route))) == build_coaching_payload(route)
 
+
+# --- low-confidence types (spec, "Slice 1 follow-ups", 2026-11-28) ---------------
+# /analysis attaches "type_confidence"; a hold whose type_confidence is below
+# LOW_TYPE_CONFIDENCE (0.5) gets "type_low_confidence": true, and the guidance
+# tells coaching to treat those types as a guess.
+
+
+def test_low_type_confidence_threshold_is_0_5():
+    assert worker_module.LOW_TYPE_CONFIDENCE == 0.5
+
+
+def _confidence_route(*confidences):
+    # One typed hold per confidence (None = no type_confidence key), in HOLD_LIST order.
+    route = _route()
+    for hold, conf in zip(route["holds"], confidences):
+        hold["type"] = "sloper"
+        if conf is not None:
+            hold["type_confidence"] = conf
+    return route
+
+
+@pytest.mark.parametrize(
+    "confidence, flagged",
+    [(0.0, True), (0, True), (0.2, True), (0.49, True), (0.4999, True), (0.5, False), (0.51, False), (0.9, False), (1, False), (None, False)],
+    ids=["0.0", "int-0", "0.2", "0.49", "0.4999", "0.5", "0.51", "0.9", "int-1", "missing"],
+)
+def test_route_data_flags_types_below_0_5_as_low_confidence(confidence, flagged):
+    data = build_route_data(_confidence_route(confidence))
+
+    hold = data["holds"][0]
+    assert hold["type"] == "sloper"
+    if flagged:
+        assert hold.get("type_low_confidence") is True
+    else:
+        assert "type_low_confidence" not in hold
+
+
+def test_route_data_low_confidence_flag_is_per_hold():
+    data = build_route_data(_confidence_route(0.3, 0.8, None))
+
+    h7, h3, h5 = data["holds"]
+    assert h7.get("type_low_confidence") is True
+    assert "type_low_confidence" not in h3
+    assert "type_low_confidence" not in h5
+    json.dumps(data)
+
+
+def test_route_data_hold_types_guidance_says_low_confidence_types_are_a_guess():
+    data = build_route_data(_confidence_route(0.3, 0.8))
+
+    guidance = data["hold_types"]["guidance"].lower()
+    assert "guess" in guidance or "low confidence" in guidance or "low-confidence" in guidance, guidance
+
+
+def test_route_data_low_confidence_does_not_change_the_rest_of_the_hold():
+    data = build_route_data(_confidence_route(0.3))
+
+    hold = data["holds"][0]
+    ignore = {"type", "type2", "type_confidence", "type_low_confidence"}
+    assert {k: v for k, v in hold.items() if k not in ignore} == HOLD_LIST[0]
+
+
+def test_route_data_with_confidences_does_not_mutate_input_route():
+    route = _confidence_route(0.3, 0.8, None)
+    before = json.dumps(route)
+
+    build_route_data(route)
+
+    assert json.dumps(route) == before
+
+
+def test_route_data_without_types_has_no_low_confidence_flags():
+    plain = build_route_data(_route())
+
+    assert all("type_low_confidence" not in h for h in plain["holds"])
+    assert plain["holds"] == HOLD_LIST
+    assert "hold_types" not in plain
+
+
+def test_payload_carries_the_low_confidence_flag_to_the_prompt():
+    route = _confidence_route(0.3, 0.8)
+    content = build_coaching_payload(route)["messages"][0]["content"]
+
+    route_json = json.dumps(build_route_data(route))
+    assert content.endswith(route_json)
+    data = json.loads(content[content.index(route_json):])
+    assert data["holds"][0]["type_low_confidence"] is True
+    assert "type_low_confidence" not in data["holds"][1]
+

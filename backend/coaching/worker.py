@@ -234,6 +234,11 @@ def _climber_block(climber: dict) -> dict:
     return out
 
 
+##43: a hold type with a confidence below this is flagged to coaching as a
+#guess (type_low_confidence).
+LOW_TYPE_CONFIDENCE = 0.5
+
+
 def build_route_data(route: dict) -> dict:
     """route (as built by main.py's /analysis, in grid units) -> the JSON the
     LLM sees, in cm.
@@ -281,6 +286,11 @@ def build_route_data(route: dict) -> dict:
             item["type"] = h["type"]
             if h.get("type2") is not None:
                 item["type2"] = h["type2"]
+            #A best guess (the classifier has no "unsure"): flagged so coaching hedges.
+            confidence = h.get("type_confidence")
+            if (isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+                    and math.isfinite(confidence) and confidence < LOW_TYPE_CONFIDENCE):
+                item["type_low_confidence"] = True
         hold_data.append(item)
 
     wall_angle = None
@@ -331,8 +341,9 @@ def build_route_data(route: dict) -> dict:
                 "type is the hold's grip type, classified from the photo by a vision model, so it can "
                 "occasionally be wrong; type2 is a second type when the hold is both. Use the types to "
                 "say how to grip each hold and to shape the beta (e.g. crimps and slopers are harder to "
-                "hold than jugs; a macro can be gripped in several places). Holds without a type weren't "
-                "classified confidently - don't guess their type."
+                "hold than jugs; a macro can be gripped in several places). A type with "
+                "type_low_confidence is only the model's best guess: treat it as a guess, and hedge any advice that "
+                "depends on it. Holds without a type couldn't be classified - don't guess their type."
             ),
             "definitions": dict(HOLD_TYPE_DEFINITIONS),
         }

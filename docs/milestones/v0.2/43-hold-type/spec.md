@@ -23,7 +23,7 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
 
 ## Outputs
 - **Per hold:** `{id, type, type2, confidence, source}`
-  - `type`: one of the fixed list, or `null` when unsure (the app shows "?").
+  - `type`: one of the fixed list. The classifier always gives its best guess; `null` only when classification failed after the retry pass (the app shows "?"). (Human, 2026-11-28: no hold may show "?"; it was `null` when unsure.)
   - `type2`: an optional second type (for example a sloping pinch), or `null`.
   - `confidence`: 0–1.
   - `source`: `"vlm"` or `"local"` (which classifier produced it).
@@ -52,7 +52,7 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
   - A `type2` not in `HOLD_TYPES` (including `"none"`), or equal to `type`, becomes `None`. So does any `type2` when `type` is `None` (added 2026-11-28 after the Tester's question).
   - `confidence` is clamped to 0–1, or `None` if it isn't a number.
   - An id in `ids` that the answer doesn't mention gets all `None`. Ids not in `ids` are ignored. If an id appears twice, the first one counts.
-- `async classify(image, detections, client) -> dict` makes one call per sheet, run in parallel, and returns:
+- `async classify(image, detections, client) -> dict` makes one call per sheet, run in parallel (the first pass), then the retry pass (below), and returns:
   - `status`: `"done"`
   - `types`: `[{"id", "type", "type2", "confidence", "source": "vlm"}]`, one per classified detection, in detection order
   - `model`
@@ -63,21 +63,41 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
   **Request settings** (one request per sheet):
   - `model` is `MODEL`, with thinking disabled.
   - `output_config.format` is a `json_schema`:
-    - `type` is an enum of `HOLD_TYPES` + `"unsure"`
+    - `type` is an enum of `HOLD_TYPES` only: there's no `"unsure"`; the model always gives its best guess plus a `confidence` (human, 2026-11-28)
     - `type2` is an enum of `HOLD_TYPES` + `"none"`
-  - `max_tokens` is `MAX_TOKENS_PER_HOLD` (60) × the holds on the sheet + `MAX_TOKENS_BASE` (200).
+  - The user text lists the ids to classify. In the first pass, that's every id on the sheet.
+  - `max_tokens` is `MAX_TOKENS_PER_HOLD` (60) × the ids asked for + `MAX_TOKENS_BASE` (200).
 
-  **Limits** (review fixes, 2026-11-28):
-  - Each sheet must finish within `SHEET_TIMEOUT_S` (20 s). That includes the SDK's retries and waiting for a call slot; a sheet over the limit counts as failed.
+  **Limits** (review fixes, 2026-11-28; tightened by the human the same day so the user never waits long):
+  - First pass: each sheet must finish within `SHEET_TIMEOUT_S` (**10 s**), counting the wait for a call slot. A sheet over the limit counts as failed.
   - Once a sheet has its call slot:
-    - if less than `MIN_CALL_SECONDS` (5) of its 20 s is left, it isn't sent at all (it fails, so its holds get "?")
-    - otherwise the request's `timeout` is the smaller of `REQUEST_TIMEOUT_S` and the time left.
-  - At most `MAX_CONCURRENT_CALLS` (8) requests are in flight at once, across all photos in the process.
+    - if less than `MIN_CALL_SECONDS` (**3**) of its time is left, it isn't sent (it goes to the retry pass)
+    - otherwise the request's `timeout` is the smaller of `REQUEST_TIMEOUT_S` (**10**) and the time left.
+  - The SDK doesn't retry (`max_retries=0`): the retry pass takes its place.
+  - At most `MAX_CONCURRENT_CALLS` (**16**) requests are in flight at once, across all photos in the process (shared by both passes).
   - `classify` doesn't keep the photo after the sheets are built.
 
-  A sheet whose call fails (an API error, a refusal, a truncated or unparseable answer, the time limit, or **any other exception** while making or reading the call) gives its holds `type`, `type2` and `confidence` all `None` ("?"), and the other sheets keep their types. The result adds `"failed_sheets"`, the number of sheets that failed. It raises `HoldTypeError` only if **every** sheet fails. (Changed 2026-11-28 by the human; it was all-or-nothing.)
-- `get_async_client()`: the lazily created `anthropic.AsyncAnthropic(max_retries=1)`. Tests patch it.
-- **The time limits must stay in this order** (otherwise the race or a stuck "pending" comes back): `MIN_CALL_SECONDS < REQUEST_TIMEOUT_S ≤ SHEET_TIMEOUT_S < api.main.HOLD_TYPES_MAX_WAIT_SECONDS < api.main.HOLD_TYPES_STALE_SECONDS`.
+  **Retry pass** (human, 2026-11-28: no hold may show "?"). It starts after every first-pass sheet has finished or failed:
+  - A hold is **untyped** if its `type` is `None` after the first pass. That happens when its sheet failed (an API error, a refusal, a truncated or unparseable answer, the time limit, not sent because it was late, or **any other exception**), when the answer left it out, or when the answer gave a type not in `HOLD_TYPES`.
+  - Each sheet with at least one untyped hold is sent once more: the same sheet image, with the user text listing **only its untyped ids**. Each retried sheet has `RETRY_TIMEOUT_S` (**6 s**) from the start of the retry pass, with the same `MIN_CALL_SECONDS` and request-timeout rules.
+  - The retry's answer fills in only the untyped ids. Holds that got a type in the first pass keep it.
+  - A hold still untyped after the retry pass gets `type`, `type2` and `confidence` all `None`. The other holds keep their types.
+  - No retry pass happens if nothing is untyped, so the normal case makes no extra calls.
+
+  **Overall budget** (review of the follow-ups, human 2026-11-29): `classify(image, detections, client, budget_s=None)`. When `budget_s` is given, it bounds the whole call from when `classify` starts, building the sheets included:
+  - the first pass gets the smaller of `SHEET_TIMEOUT_S` and what's left of the budget (if nothing is left, no call is made)
+  - the retry pass gets the smaller of `RETRY_TIMEOUT_S` and what's left, and is skipped (its holds stay untyped, no calls) when that's under `MIN_CALL_SECONDS`
+  - `budget_s=None` behaves as before.
+  
+  `run_hold_type_job` passes `budget_s=api.main.HOLD_TYPES_JOB_BUDGET_SECONDS` (`HOLD_TYPES_MAX_WAIT_SECONDS − 1` = 17), so a big photo's types land before `/analysis` stops waiting. Its log line includes `retried_sheets`.
+
+  The result also has:
+  - `"retried_sheets"`: the number of sheets sent in the retry pass
+  - `"failed_sheets"`: the number of sheets that still have an untyped hold after the retry pass.
+
+  It raises `HoldTypeError` only if **every** hold is still untyped after the retry pass. (Changed 2026-11-28 by the human. It was all-or-nothing, then "a failed sheet gives ?".)
+- `get_async_client()`: the lazily created `anthropic.AsyncAnthropic(max_retries=0)`. Tests patch it.
+- **The time limits must stay in this order** (otherwise the race or a stuck "pending" comes back): `MIN_CALL_SECONDS < RETRY_TIMEOUT_S`, `REQUEST_TIMEOUT_S ≤ SHEET_TIMEOUT_S`, and `SHEET_TIMEOUT_S + RETRY_TIMEOUT_S < api.main.HOLD_TYPES_MAX_WAIT_SECONDS < api.main.HOLD_TYPES_STALE_SECONDS`.
 - `HOLD_TYPES`, `HOLD_TYPE_DEFINITIONS` and `MACRO_VS_VOLUME` live in `wall_analysis/hold_type_defs.py`, which imports nothing heavy (no PIL or anthropic), so the worker can use the definitions alone. `hold_type` re-exports the same objects.
 - `MACRO_VS_VOLUME`: the "Macro vs volume" rule, word for word from `docs/hold_types.md`, used in the classifier prompt.
 
@@ -106,32 +126,35 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
     - a record that isn't a JSON object
   - a `pending` record with no `started_at` stays `pending`
   - Redis error: 503
-- `/analysis`: if `hold_types:` has status `done`, each picked hold in `route["holds"]` gets `"type"` (and `"type2"`, when not `None`) for a non-`None` type. Otherwise the holds are exactly as before.
+- `/analysis`: if `hold_types:` has status `done`, each picked hold in `route["holds"]` gets `"type"` (and `"type2"`, when not `None`, and `"type_confidence"`, when it's a number) for a non-`None` type. Otherwise the holds are exactly as before.
 - **`/analysis` waits for the types before starting coaching** (human, 2026-11-28):
-  - It waits only while the record is `pending` with a `started_at`. It re-reads every `HOLD_TYPES_POLL_SECONDS` (0.25) and stops on `done`, `failed`, a gone key, or once `started_at + HOLD_TYPES_MAX_WAIT_SECONDS` (30) has passed. Then it attaches as above, so a wait that runs out means no types.
+  - It waits only while the record is `pending` with a `started_at`. It re-reads every `HOLD_TYPES_POLL_SECONDS` (0.25) and stops on `done`, `failed`, a gone key, once `started_at + HOLD_TYPES_MAX_WAIT_SECONDS` (**18**; it was 30) has passed, or as soon as GET would report the record as stale (see GET above). Then it attaches as above, so a wait that runs out means no types.
+  - Normally there's no wait: the types are done about 4 s after `/detect`, before the user has finished picking holds.
   - A `pending` record without `started_at` isn't waited for, and with the flag off there's no wait.
   - A Redis error while waiting ends the wait, with no types.
   - The wait also ends `HOLD_TYPES_MAX_WAIT_SECONDS` after `/analysis` itself started waiting (a local clock), whatever `started_at` says. So a clock step or a bad `started_at` can't hold the request longer.
   - **Client gone:** if the client disconnects during the wait, `/analysis` starts no task and reserves no key. It returns status 499 (nobody receives it).
   - The wait happens before the idempotency key is reserved, so a duplicate request can't start a second task.
-  - `/analysis` logs the status it ended with, and tells "missing" (no key) apart from "unreadable" (a Redis error, invalid JSON, or a non-object).
+  - `/analysis` logs the status it ended with and how long it waited, and tells "missing" (no key) apart from "unreadable" (a Redis error, invalid JSON, or a non-object). A wait ended by the client disconnecting logs "disconnected", not "pending".
   - A `done` record whose `types` isn't a list, or whose entries aren't objects with an integer `id`, attaches nothing for those entries and never causes a 500.
 
 **`coaching/worker.py` `build_route_data`:**
 - A hold with `type` gets `"type"` (and `"type2"`, if present) in its entry.
+- A hold whose `type_confidence` is below `LOW_TYPE_CONFIDENCE` (0.5) also gets `"type_low_confidence": true` (human, 2026-11-28). The `guidance` string tells coaching to treat those types as a guess. A hold with no `type_confidence`, or 0.5 or more, gets no flag.
 - When at least one hold has a type, the data gets a `"hold_types"` block: a `guidance` string, plus `definitions`, which maps each type to its one-line identification from `docs/hold_types.md`.
 - With no types, the output is exactly as before.
 
 ## Acceptance criteria
-1. **Every hold gets a type or "unsure".** Each `HOLD` and `VOLUME` detection on a photo gets a result within **5 s** (p90) of `/detect` returning (human, 2026-11-28).
+1. **Every hold gets a type.** Each `HOLD` and `VOLUME` detection on a photo gets a type, in the first pass within **5 s** (p90) of `/detect` returning (human, 2026-11-28). The retry pass, when it's needed, adds at most `RETRY_TIMEOUT_S` (6 s).
 2. **Types reach coaching.** The picked holds' types are in the worker payload and the prompt. `COACHING_OUTPUT_SCHEMA` and `api/getClimbAnalysis.tsx` stay in sync.
 3. **Accuracy on the human labels** (`accuracy_checks/eval_hold_type.py`):
-   - Report per-class precision and recall, the confusion matrix, macro-F1, and the "unsure" rate.
+   - Report per-class precision and recall, the confusion matrix, macro-F1, coverage, and accuracy by confidence band.
    - Each configuration is scored on the same labels: Haiku with contact sheets, Haiku with full crops, Sonnet with full crops, and the local classifier(s).
-   - **Target: at least 95% of the types shown are correct, excluding "?"** (human, 2026-11-28). Coverage (the share of holds that get a type) is reported alongside it. **Coverage: at least 95% of holds get a type** (human, 2026-11-28).
+   - **Target: at least 95% of all holds' types are correct** (2026-11-28. There's no "?" any more, so every hold counts; it was "excluding ?". To be revisited with the slice-2 numbers by confidence band.)
+   - **Coverage: 100% of holds get a type** (human, 2026-11-28; it was 95%). The only exception is a hold whose sheet failed in both passes (e.g. an API outage).
 4. **Cost:** the all-holds pass costs **≤ 0.3p** per photo on average, measured from `usage` (human, 2026-11-28; Haiku is estimated at about 0.2p).
-5. **App:** each hold's type shows on the photo, and holds still pending or unsure show nothing or "?". `npx tsc --noEmit` is clean, and lint has no new problems. The wall-angle degree readout stays.
-6. **Never breaks the normal flow:** if classification fails, times out or is turned off, `/detect`, `/analysis` and coaching work as before (with no types). `/detect`'s response time doesn't change, because classification runs in the background. Exception (human, 2026-11-28): `/analysis` may wait for types that are still being classified, at most until `HOLD_TYPES_MAX_WAIT_SECONDS` (30 s) after `/detect`. The app slice (5) should show that wait as part of "Submitting…".
+5. **App:** each hold's type shows on the photo, and holds still pending (or, rarely, failed) show nothing or "?". `npx tsc --noEmit` is clean, and lint has no new problems. The wall-angle degree readout stays.
+6. **Never breaks the normal flow:** if classification fails, times out or is turned off, `/detect`, `/analysis` and coaching work as before (with no types). `/detect`'s response time doesn't change, because classification runs in the background. Exception (human, 2026-11-28): `/analysis` may wait for types that are still being classified, at most until `HOLD_TYPES_MAX_WAIT_SECONDS` (18 s; it was 30) after `/detect`. Normally it doesn't wait. The app slice (5) should show that wait as part of "Submitting…".
 7. **The coaching eval score doesn't drop.** This needs #41. Until #41 exists, the human compares coaching with and without types on 3 captures.
 8. The full test suite passes.
 
@@ -165,14 +188,14 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - All holds, in the background. Haiku first; Sonnet only for the picked holds, if the eval shows it's needed.
   - Latency target: types within **5 s** of `/detect` returning (AC 1).
   - Cost target: **≤ 0.3p per photo** if possible (AC 4).
-  - Accuracy target: **at least 95% of shown types correct, excluding "?"** (AC 3).
+  - Accuracy target: **at least 95% of shown types correct, excluding "?"** (AC 3). *Now over all holds; see "Slice 1 follow-ups".*
   - Dependencies approved: `roboflow` (dataset download), `torch.hub` / `timm` (DINOv2, ConvNeXt).
   - A **`macro`** type must exist: a very large hold that is still a hold, gripped directly. (The full list is below.)
 - **Label list** (human, 2026-11-28): jug, crimp, rail, sloper, pinch, pocket, macro, jib, volume, other. Rail covers "edge" (a long edge, like a roof's). Crimp stays separate (small, hand-sized).
 - **`docs/hold_types.md` is the hold identification table** (human, 2026-11-28). Any change to hold classification updates it in the same change (rule added to `CLAUDE.md`).
 - **Classify volumes too, and separate macro from volume** (human, 2026-11-28). Macro face angles and what the coaching AI is told about macros are **#57**, not #43.
-- **Accuracy is measured on the shown types only:** ≥ 95% correct, excluding "?" (human, 2026-11-28).
-- **Coverage: at least 95% of holds get a type**, so no more than 5% are "?" (human, 2026-11-28).
+- ~~**Accuracy is measured on the shown types only:** ≥ 95% correct, excluding "?"~~ (human, 2026-11-28). *Replaced by "Slice 1 follow-ups": measured over all holds.*
+- ~~**Coverage: at least 95% of holds get a type**, so no more than 5% are "?"~~ (human, 2026-11-28). *Replaced by "Slice 1 follow-ups": 100%.*
 - **Double labelling** (human, 2026-11-28): the human labels about 10 captures, then 2–3 of them again a few days later without looking. Their agreement with themselves is the most the eval can show. Below 95%, tighten `docs/hold_types.md`, merge types that keep getting confused, or revisit the target.
 - **Slice 1 choices** (human, 2026-11-28):
   - **A background job in the API** (`asyncio.create_task` after `/detect`, with the async Anthropic client). If it slows the API, it moves to a Celery task on its own queue.
@@ -181,7 +204,7 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - Approved: running the 15 field captures through Haiku to measure time and cost (estimated < 2p in total).
   - No daily spend cap yet; there's an on/off setting (`HOLD_TYPES_ENABLED`).
   - Speed: low effort and no thinking, a compact answer, one call per sheet in parallel. Cells are labelled with the detection `id`.
-  - **A failed sheet gives "?" for just its holds** (human, 2026-11-28). The rest of the photo keeps its types; the photo fails only if every sheet fails.
+  - ~~**A failed sheet gives "?" for just its holds**~~ (human, 2026-11-28). *Replaced by "Slice 1 follow-ups": failed sheets get a retry pass.*
   - **15 holds per sheet** (measured 2026-11-28 on the 15 field captures: 100 per sheet gave p90 8.7 s, 30 gave 6.0 s, 15 gave 3.7 s). It stays within the contract's "at most 100".
   - **Skipping tiny or low-confidence detections is deferred:** every HOLD and VOLUME is classified (AC 1 coverage).
 - **Slice 1 review fixes** (human, 2026-11-28: the reviewer's concerns 1–9): stale-pending → failed, bounded time per sheet, a call limit, a token limit per sheet, the photo freed after the sheets are built, the off switch passed through docker-compose, type2/unsure rules added to `docs/hold_types.md`, robust GET, and a TTL-keeping final write. The same-photo cache wasn't approved; it stays a suggestion.
@@ -196,6 +219,19 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - a malformed `done` record can't 500 `/analysis`
   - test gaps
   - the eval uses the production client and can run photos in parallel (`--parallel`).
+- **Slice 1 follow-ups** (human, 2026-11-28/29):
+  - **No hold may show "?"**, on every hold, not only the picked ones: "we need to classify for coaching output." This replaces "a failed sheet gives ?", the 95% coverage target, and "abstain when unsure" (below).
+  - **A retry pass** re-sends the sheets with untyped holds once. It costs extra only for retried sheets (about 0.01p each), and the normal case makes no extra calls.
+  - **"unsure" is removed from the schema:** Haiku always gives its best guess plus a confidence, and coaching is told when a type's confidence is low (< 0.5).
+  - **Shorter limits so the user never waits long:** 10 s per sheet in the first pass, 6 s for the retry, and `/analysis` waits at most 18 s after `/detect` (it was 20 s, no retry, and 30 s). The SDK's own retry is off. If Haiku can't keep within these limits, that's evidence for the local classifier (slices 3–4).
+  - **The safety net in `/analysis` was dropped** (human): re-classifying untyped picked holds just before coaching would add to the user's wait and mean storing crops in Redis, for a rare case.
+  - `MAX_CONCURRENT_CALLS` goes from 8 to 16.
+  - A hard kill (`docker compose stop` after 10 s) is covered by the 60 s stale rule; no `stop_grace_period` change.
+  - AC 3 is measured over all holds (agent's choice, delegated by the human), with accuracy by confidence band reported in slice 2.
+  - **Review of the follow-ups** (human, 2026-11-29):
+    - Fixed: an overall budget for the job (17 s, building the sheets included), because a 48 MP photo can take 2–9 s just to build its sheets.
+    - Fixed: "Other" no longer says "or unclear", so it can't be used as a hidden "unsure".
+    - Not chosen for now: a pause before retrying 429/529 errors, and not retrying errors that can't succeed; logging each sheet's failure reason; not retrying refusals.
 - **Research and options considered** (2026-11-28; the human asked what a top professional would do):
   - **How specialists do it:**
     - Detect, then classify crops.

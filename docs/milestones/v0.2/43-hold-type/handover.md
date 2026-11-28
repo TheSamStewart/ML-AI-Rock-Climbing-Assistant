@@ -6,7 +6,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 
 | Slice | Scope | Status |
 |---|---|---|
-| 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ▶ Follow-ups to do (built and tested 2026-11-28: p90 4.1 s, 0.097p, 98.9% coverage; see "Slice 1 follow-ups" in the newest entry) |
+| 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
 | 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ☐ To do |
 | 3 | Plan 4b: Roboflow/Kaggle crops, train YOLO-cls and a DINOv2 linear classifier on Colab | ☐ To do |
 | 4 | Local classifier in the backend; fine-tune on our labels; choose or combine | ☐ To do |
@@ -14,7 +14,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 6 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-0. Review slice 1 and `/checkpoint` (leave `backend/field_captures_scans.zip` out). Then the next session does the "Slice 1 follow-ups" in the newest entry before slice 2.
+0. Review the slice 1 follow-ups and `/checkpoint` (leave `backend/field_captures_scans.zip` out). Choose which of the final review's concerns to fix (newest entry).
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions.
 2. Before slice 2: label the hold types on about 10 captures (sheets generated for you), and 2–3 of them twice, a few days apart.
 3. Before slice 3: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
@@ -52,6 +52,85 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-11-29 · Slice 1 follow-ups: every hold typed, retry pass, shorter limits
+
+**Status:** Complete. The follow-ups from the entry below are done, with the human's answers:
+- No "?" on **every** hold.
+- A retry pass. The `/analysis` safety net (c) was **dropped** by the human, so the "(a) + (c)" note below is out of date.
+- "unsure" removed from the schema.
+- Limits of 10 s per sheet, 6 s for the retry and an 18 s maximum wait.
+- 16 calls at once.
+- 3e was accepted with no change.
+- 3d was done as a global `max_retries=0`, because the retry pass replaces the SDK's retries.
+
+**What changed**
+- `backend/wall_analysis/hold_type.py`:
+  - **Retry pass:** after the first pass, each sheet with an untyped hold is re-sent once, with only its untyped ids. A retry never overwrites a first-pass type, and a hold still untyped after it is all `None`. The result has `retried_sheets` and `failed_sheets`, and `HoldTypeError` is raised only if every hold is untyped.
+  - **Budget:** `classify(..., budget_s=None)` takes an overall budget that includes building the sheets. Each pass gets min(its limit, time left), and the retry is skipped if less than `MIN_CALL_SECONDS` is left.
+  - **Answer schema:** `type` enum = `HOLD_TYPES` only. The prompt asks for a best guess with a low confidence.
+  - **Limits:** `SHEET_TIMEOUT_S` 10, `REQUEST_TIMEOUT_S` 10, `RETRY_TIMEOUT_S` 6, `MIN_CALL_SECONDS` 3, `MAX_CONCURRENT_CALLS` 16, `AsyncAnthropic(max_retries=0)`.
+- `backend/wall_analysis/hold_type_defs.py` + `docs/hold_types.md`:
+  - "Other" no longer says "or unclear".
+  - The "? (unsure)" row is now "? (failed)".
+  - The "unsure" rule is now a "Low confidence" rule.
+- `backend/api/main.py`:
+  - `HOLD_TYPES_MAX_WAIT_SECONDS` 30 → 18.
+  - `HOLD_TYPES_JOB_BUDGET_SECONDS` = 17, passed to `classify`.
+  - The wait stops when `_stale_pending`.
+  - A client disconnect logs "disconnected".
+  - `type_confidence` is attached to picked holds.
+  - The job's log line shows retried and failed sheets.
+- `backend/coaching/worker.py`: `LOW_TYPE_CONFIDENCE` 0.5 → `type_low_confidence: true` on the hold. The guidance says to treat those types as a guess.
+- `backend/accuracy_checks/eval_hold_type.py` (`--parallel` fix):
+  - photos are decoded and their sheets built in threads
+  - each photo is dropped before the calls
+  - `return_exceptions`
+  - prints retried sheets; coverage target 100%
+- **Tests** (Tester, from the spec): `test_hold_type.py` (classify section rewritten for the retry pass, plus budget tests), `test_main_hold_types.py` (the 18 s wait, stopping on a stale record, `type_confidence`, the "disconnected" log, the job budget, the lifespan test patches `_warm_model`, timing headroom widened), `test_worker.py` (low-confidence flag), `conftest.py` (the sync `messages.create` guard too).
+- `spec.md`: Outputs, the contract (Retry pass, Overall budget, limits, the wait), AC 1, 3, 5 and 6, and Decisions "Slice 1 follow-ups". The superseded decisions are struck through.
+
+**Results**
+- Tests:
+  - `uv run python -m pytest tests/test_hold_type.py tests/test_main_hold_types.py tests/test_worker.py tests/test_main.py -x` → **505 passed**
+  - `uv run python -m pytest` → **1119 passed, 1 skipped, 2 xfailed** (16 min 52 s). Nothing changed between this run and the entry.
+- Accuracy checks: not run (scale, angle, bolts and detection are unchanged). App: unchanged.
+- **Burst re-measure,** `--parallel 5` on 174447, 174346, 173154, 174142 and 173344 (real Haiku, 16 slots; run before the budget and "Other" changes):
+
+  | | 8 slots (before) | 16 slots (now) |
+  |---|---|---|
+  | p90 / median | 9.6 s / 6.4 s | **7.6 s / 5.3 s** |
+  | Coverage | 98.7% | **100%** |
+  | Retried / failed sheets | – | 0 / 0 |
+  | Cost mean | 0.150p | 0.151p |
+- **Against the follow-ups:** met. Every hold is typed in the real run. A burst of five big photos still misses the 5 s p90; a single photo met it in slice 1.
+
+**Decisions** (recorded in spec: yes, Decisions → "Slice 1 follow-ups")
+- No "?" on every hold, a retry pass, no "unsure", the shorter limits and the safety net dropped: all the human's.
+- AC 3 is counted over all holds (agent's choice, delegated).
+- Review: the budget fix (1) and the "Other" change (4) were made. Not chosen for now:
+  - a pause before retrying 429/529 errors
+  - logging each sheet's failure
+  - not retrying refusals
+
+**Questions for the human**
+1. **The final review's concerns** (below; none fixed): which should be fixed? Concern 1 is the one that matters most.
+2. Should the three declined review items (429 pause, failure logging, no retry of refusals) be done in slice 2, when the eval runs more bursts?
+
+**Final review's concerns** (most severe first; nothing blocking)
+1. **The new "Other" text reaches coaching and the labellers.** "Not for a hold that's just hard to tell: give that its most likely type" is an instruction to the classifier. But `HOLD_TYPE_DEFINITIONS` also goes into the coaching payload, where it contradicts "Holds without a type couldn't be classified - don't guess their type". It's also in the labelling table, which pushes labellers to guess. *Fix:* make the definition descriptive only, and keep the rule in `SYSTEM_PROMPT` and the "Low confidence" paragraph.
+2. **The 1 s margin doesn't cover the gap between `started_at` and the start of `classify`:** the Redis write, task scheduling, and the first client build after a restart. *Fix:* pass `started_at` to the job and count the budget from it.
+3. **The error is misleading when building the sheets uses up the budget:** it says "every hold type sheet failed (N sheets, retried 0)". *Fix:* its own message.
+4. **The eval doesn't use the production budget** (`budget_s=None`), so slow-build photos look better than in production. *Fix:* pass `HOLD_TYPES_JOB_BUDGET_SECONDS` or add `--budget`.
+5. **Stale comments** in `api/main.py` (lines 90–99, "SHEET + RETRY plus building the sheets") and the order comment in `hold_type.py`.
+6. **Nit:** `_budget(RETRY_TIMEOUT_S)` is worked out twice in `classify`.
+
+**Known issues / context for the next session**
+- Slice 2 is next. It needs the human's labels on about 10 captures (2–3 of them twice) and should report accuracy by confidence band, the `other` rate, and run-to-run agreement.
+- `backend/field_captures_scans.zip` is still untracked. Keep it out of `/checkpoint`.
+- The burst numbers above predate the budget; re-run the eval once concern 4 is settled.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-28 · Slice 1: Haiku classifies every hold, end to end
 

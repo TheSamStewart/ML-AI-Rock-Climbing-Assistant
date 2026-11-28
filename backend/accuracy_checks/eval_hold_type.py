@@ -10,9 +10,12 @@ about 0.1p per photo with Haiku.
 Writes each capture's contact sheets and result to --out (default: a temp
 folder) so the sheets and answers can be checked by eye.
 
-Uses the API's own client (hold_type.get_async_client: same retries) and
-call limit. --parallel N classifies N photos at once, as a burst of uploads
-would, so competition for call slots shows in the times.
+Uses the API's own client (hold_type.get_async_client: no SDK retries;
+classify's retry pass re-sends what failed) and call limit. --parallel N classifies N photos at once, as a burst of uploads
+would, so competition for call slots shows in the times. Photos are decoded
+and the sheets saved in threads, off the event loop, so they don't inflate
+the other photos' times; a capture that can't be read is reported and
+skipped.
 
 Usage (from backend/):
   uv run python -m accuracy_checks.eval_hold_type                 # every capture
@@ -70,14 +73,24 @@ def load(folder: Path) -> tuple[Image.Image, list[dict]]:
     return image, capture["detections"]
 
 
-async def _one(folder: Path, out: Path, client) -> dict | None:
-    image, detections = load(folder)
-    dest = out / folder.name
+def _save_sheets(image: Image.Image, detections: list[dict], dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for k, sheet in enumerate(hold_type.build_sheets(image, detections)):
         (dest / f"sheet_{k}.jpg").write_bytes(sheet.jpeg)
+
+
+async def _one(folder: Path, out: Path, client) -> dict | None:
+    #Decoding (37-146 MB) and the sheets run in threads, as in the API, so a
+    #burst doesn't stall the other photos' calls on the event loop.
+    image, detections = await asyncio.to_thread(load, folder)
+    dest = out / folder.name
+    await asyncio.to_thread(_save_sheets, image, detections, dest)
+    #Hand the photo to classify() without keeping a reference here (it frees
+    #it once its sheets are built), as run_hold_type_job does.
+    photo = [image]
+    del image
     try:
-        result = await hold_type.classify(image, detections, client)
+        result = await hold_type.classify(photo.pop(), detections, client)
     except hold_type.HoldTypeError as e:
         print(f"{folder.name}: FAILED - {e}")
         return None
@@ -94,12 +107,13 @@ async def _one(folder: Path, out: Path, client) -> dict | None:
         "tokens_out": result["usage"]["output_tokens"],
         "counts": Counter(t["type"] or "?" for t in types),
         "failed_sheets": result.get("failed_sheets", 0),
+        "retried_sheets": result.get("retried_sheets", 0),
     }
     print(
         f"{r['name']}: {r['holds']:3d} holds  {r['seconds']:5.2f}s  "
         f"{r['tokens_in']:5d} in / {r['tokens_out']:5d} out  "
         f"${r['cost_usd']:.5f} ({r['cost_usd'] * GBP_PER_USD * 100:.3f}p)  "
-        f"coverage {r['coverage']:.0%}  failed sheets {r['failed_sheets']}  {dict(r['counts'].most_common())}"
+        f"coverage {r['coverage']:.0%}  retried sheets {r['retried_sheets']}  failed sheets {r['failed_sheets']}  {dict(r['counts'].most_common())}"
     )
     return r
 
@@ -109,7 +123,15 @@ async def run(folders: list[Path], out: Path, parallel: int = 1) -> None:
     rows = []
     for start in range(0, len(folders), max(1, parallel)):
         batch = folders[start:start + max(1, parallel)]
-        rows += [r for r in await asyncio.gather(*(_one(f, out, client) for f in batch)) if r is not None]
+        results = await asyncio.gather(*(_one(f, out, client) for f in batch), return_exceptions=True)
+        for folder, r in zip(batch, results):
+            if isinstance(r, BaseException):
+                #One unreadable capture doesn't abort the batch.
+                print(f"{folder.name}: ERROR - {type(r).__name__}: {r}")
+            elif r is not None:
+                rows.append(r)
+        if any(isinstance(r, (KeyboardInterrupt, asyncio.CancelledError)) for r in results):
+            raise KeyboardInterrupt
 
     if not rows:
         return
@@ -124,7 +146,8 @@ async def run(folders: list[Path], out: Path, parallel: int = 1) -> None:
         f"\n{len(rows)} photos, {holds} holds | time median {statistics.median(secs):.2f}s, "
         f"p90 {p90:.2f}s (target 5 s) | cost mean ${statistics.mean(costs):.5f} "
         f"({statistics.mean(costs) * GBP_PER_USD * 100:.3f}p, target 0.3p) | "
-        f"coverage {sum(r['coverage'] * r['holds'] for r in rows) / holds:.1%} (target 95%)"
+        f"coverage {sum(r['coverage'] * r['holds'] for r in rows) / holds:.1%} (target 100%) | "
+        f"retried sheets {sum(r['retried_sheets'] for r in rows)}, failed {sum(r['failed_sheets'] for r in rows)}"
     )
     print(f"types: {dict(total.most_common())}")
     print(f"sheets and answers: {out}")

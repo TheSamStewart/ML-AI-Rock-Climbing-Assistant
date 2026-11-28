@@ -1,5 +1,6 @@
 import io
 import json
+from contextlib import ExitStack
 
 import fakeredis
 import pytest
@@ -45,19 +46,28 @@ try:
 except ImportError:  # SDK layout changed: the guard below becomes a no-op
     _AsyncMessages = None
 
+try:
+    from anthropic.resources.messages import Messages as _Messages
+except ImportError:
+    _Messages = None
+
 
 @pytest.fixture(autouse=True)
 def no_real_async_anthropic_calls():
-    # Safety net: a real AsyncAnthropic().messages.create anywhere in the suite
-    # fails instead of spending money. Fake clients in tests are unaffected.
-    if _AsyncMessages is None:
-        yield
-        return
-
-    async def _refuse(*args, **kwargs):
+    # Safety net: a real Anthropic().messages.create or AsyncAnthropic()
+    # .messages.create anywhere in the suite fails instead of spending money.
+    # Fake clients in tests are unaffected.
+    async def _refuse_async(*args, **kwargs):
         raise AssertionError("a test tried to make a real Anthropic API call")
 
-    with patch.object(_AsyncMessages, "create", _refuse):
+    def _refuse(*args, **kwargs):
+        raise AssertionError("a test tried to make a real Anthropic API call")
+
+    with ExitStack() as stack:
+        if _AsyncMessages is not None:
+            stack.enter_context(patch.object(_AsyncMessages, "create", _refuse_async))
+        if _Messages is not None:
+            stack.enter_context(patch.object(_Messages, "create", _refuse))
         yield
 
 

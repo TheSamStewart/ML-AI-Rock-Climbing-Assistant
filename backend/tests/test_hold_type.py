@@ -145,7 +145,8 @@ def _text_response(text, stop_reason="end_turn", input_tokens=1200, output_token
 class FakeMessages:
     """messages.create for a fake AsyncAnthropic. `respond(n, kwargs)` returns
     the response for the n-th call (1-based), an exception to raise, or HANG
-    for a call that never answers. Tracks how many calls are in flight."""
+    for a call that never answers. `delay` is seconds, or a function of n.
+    Tracks how many calls are in flight."""
 
     def __init__(self, respond, delay=0.0):
         self.respond = respond
@@ -162,7 +163,7 @@ class FakeMessages:
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
-            await asyncio.sleep(self.delay)
+            await asyncio.sleep(self.delay(n) if callable(self.delay) else self.delay)
             result = self.respond(n, kwargs)
             if result is HANG:
                 await asyncio.Event().wait()
@@ -178,29 +179,30 @@ class FakeAsyncClient:
         self.messages = FakeMessages(respond, delay)
 
 
-def _type_for(id_, with_unsure=True):
-    # Deterministic answer per id: cycles through the ten types, with every
-    # 11th id "unsure" (so it must come back as None) unless with_unsure=False.
-    return "unsure" if with_unsure and id_ % 11 == 10 else SPEC_TYPES[id_ % 10]
+def _type_for(id_, shift=0):
+    # Deterministic answer per id: cycles through the ten types. `shift` gives
+    # a different (retry) answer for the same id.
+    return SPEC_TYPES[(id_ + shift) % 10]
 
 
-def _answer_all(dets, with_unsure=True):
+def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None):
     # The fake model answers for every classified id in every call;
     # parse_answer must ignore ids that aren't in that call's sheet.
+    # leave_out: ids the answer doesn't mention. type_override: {id: raw type}.
+    type_override = type_override or {}
     return {
         "holds": [
-            {"id": i, "type": _type_for(i, with_unsure), "type2": "none", "confidence": 0.8}
-            for i in _classified_ids(dets)
+            {"id": i, "type": type_override.get(i, _type_for(i, shift)), "type2": "none", "confidence": confidence}
+            for i in _classified_ids(dets) if i not in leave_out
         ]
     }
 
 
-def _expected_types(dets, with_unsure=True):
-    out = []
-    for i in _classified_ids(dets):
-        t = _type_for(i, with_unsure)
-        out.append({"id": i, "type": None if t == "unsure" else t, "type2": None, "confidence": 0.8, "source": "vlm"})
-    return out
+def _expected_types(dets, shift=0, confidence=0.8):
+    return [
+        {"id": i, "type": _type_for(i, shift), "type2": None, "confidence": confidence, "source": "vlm"}
+        for i in _classified_ids(dets)
+    ]
 
 
 def _ok_client(dets, delay=0.0):
@@ -216,18 +218,86 @@ class _EveryCall:
 EVERY_CALL = _EveryCall()
 
 
-def _client_failing_calls(dets, failing_calls, failure):
+def _client_failing_calls(dets, failing_calls, failure, delay=0.0):
     # Calls whose number is in failing_calls get `failure`: an exception, a bad
     # response, HANG, or a function building a bad response from a good answer.
-    # The rest answer for every hold, none unsure.
-    good = json.dumps(_answer_all(dets, with_unsure=False))
+    # The rest answer for every hold.
+    good = json.dumps(_answer_all(dets))
 
     def respond(n, kw):
         if n not in failing_calls:
             return _text_response(good)
         return failure(good) if callable(failure) else failure
 
-    return FakeAsyncClient(respond)
+    return FakeAsyncClient(respond, delay)
+
+
+def _strings_outside_images(obj):
+    # Every string in the request's messages except inside image blocks (whose
+    # base64 data contains digits by chance).
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        if obj.get("type") == "image":
+            return
+        for v in obj.values():
+            yield from _strings_outside_images(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _strings_outside_images(v)
+
+
+def _numbers_in_user_text(call):
+    nums = set()
+    for s in _strings_outside_images(call.get("messages")):
+        nums |= {int(m) for m in re.findall(r"\d+", s)}
+    return nums
+
+
+def _image_key(call):
+    # Identifies the contact sheet a call carries.
+    return tuple(b["source"]["data"] for b in _image_blocks(call.get("messages")))
+
+
+class SheetClient(FakeAsyncClient):
+    """A fake client that knows which sheet each call is for (by its image)
+    and whether it's that sheet's first call or its retry.
+
+    plan(attempt, sheet_ids, asked_ids) returns None for the normal answer
+    (`good_text`), or a failure (exception, response, HANG, or a function of
+    the good text). sheet_ids are the ids asked in the sheet's first call;
+    asked_ids are the ids listed in this call's user text. Only ids in
+    `all_ids` are counted (distinctive ids keep other numbers out)."""
+
+    def __init__(self, plan, good_text, all_ids, delay=0.0, retry_text=None):
+        self.attempts = Counter()
+        self.first_ids = {}
+        self.by_sheet = {}
+        self.retry_calls = []
+        all_ids = set(all_ids)
+
+        def respond(n, kw):
+            key = _image_key(kw)
+            self.attempts[key] += 1
+            attempt = self.attempts[key]
+            asked = _numbers_in_user_text(kw) & all_ids
+            if attempt == 1:
+                self.first_ids[key] = asked
+            else:
+                self.retry_calls.append(kw)
+            self.by_sheet.setdefault(key, []).append(kw)
+            out = plan(attempt, self.first_ids[key], asked)
+            if out is None:
+                text = retry_text if (attempt > 1 and retry_text is not None) else good_text
+                return _text_response(text, input_tokens=1000 + n, output_tokens=100 + n)
+            return out(good_text) if callable(out) else out
+
+        super().__init__(respond, delay)
+
+
+def _distinct_ids(n, seed=5):
+    # Ids that can't be confused with other numbers in the prompt.
+    return random.Random(seed).sample(range(1000, 9000), n)
 
 
 def _usage_none(good_text):
@@ -242,11 +312,11 @@ def _content_none(good_text):
     return response
 
 
-def _assert_failed_sheets_are_unsure(result, image, dets, n_failed):
-    # The "?" holds are exactly the holds of n_failed whole sheets; every other
-    # hold keeps its type. Answers here have no "unsure", so None = failed.
+def _assert_failed_sheets_are_untyped(result, image, dets, n_failed):
+    # The untyped holds (still None after the retry pass) are exactly the
+    # holds of n_failed whole sheets; every other hold keeps its type.
     sheets = [frozenset(_field(s, "ids")) for s in build_sheets(image, dets)]
-    expected = {t["id"]: t for t in _expected_types(dets, with_unsure=False)}
+    expected = {t["id"]: t for t in _expected_types(dets)}
     unsure = {t["id"] for t in result["types"] if t["type"] is None}
     failed = [s for s in sheets if s <= unsure]
     assert len(failed) == n_failed, f"expected {n_failed} whole sheet(s) of '?', got {len(failed)}"
@@ -335,14 +405,22 @@ def test_hold_type_error_is_an_exception():
 
 
 def test_request_and_limit_constants():
+    # Spec, "Slice 1 follow-ups" (2026-11-28/29): shorter limits, 16 slots.
     assert hold_type.MAX_TOKENS_PER_HOLD == 60
     assert hold_type.MAX_TOKENS_BASE == 200
-    assert hold_type.SHEET_TIMEOUT_S == 20
-    assert hold_type.MAX_CONCURRENT_CALLS == 8
-    assert hold_type.MIN_CALL_SECONDS == 5
+    assert hold_type.SHEET_TIMEOUT_S == 10
+    assert hold_type.REQUEST_TIMEOUT_S == 10
+    assert hold_type.MIN_CALL_SECONDS == 3
+    assert hold_type.RETRY_TIMEOUT_S == 6
+    assert hold_type.MAX_CONCURRENT_CALLS == 16
 
 
-def test_get_async_client_returns_one_cached_client_with_one_retry(monkeypatch):
+def test_hold_type_time_limits_stay_in_order():
+    assert hold_type.MIN_CALL_SECONDS < hold_type.RETRY_TIMEOUT_S
+    assert hold_type.REQUEST_TIMEOUT_S <= hold_type.SHEET_TIMEOUT_S
+
+
+def test_get_async_client_returns_one_cached_client_with_sdk_retries_off(monkeypatch):
     monkeypatch.setattr(hold_type, "_async_client", None)
     # Patch the class wherever hold_type looks it up.
     target = "wall_analysis.hold_type.AsyncAnthropic" if hasattr(hold_type, "AsyncAnthropic") else "anthropic.AsyncAnthropic"
@@ -351,7 +429,7 @@ def test_get_async_client_returns_one_cached_client_with_one_retry(monkeypatch):
         first = hold_type.get_async_client()
         second = hold_type.get_async_client()
 
-    cls.assert_called_once_with(max_retries=1)
+    cls.assert_called_once_with(max_retries=0)
     assert first is second is cls.return_value
 
 
@@ -663,11 +741,13 @@ async def test_classify_single_sheet_result_shape():
 
     result = await classify(_photo(), dets, client)
 
-    assert {"status", "types", "model", "usage", "cost_usd", "seconds"} <= set(result)
+    assert {"status", "types", "model", "usage", "cost_usd", "seconds", "retried_sheets", "failed_sheets"} <= set(result)
     assert result["status"] == "done"
     assert result["model"] == MODEL
     assert result["types"] == _expected_types(dets)
-    assert result.get("failed_sheets", 0) == 0
+    assert result["retried_sheets"] == 0
+    assert result["failed_sheets"] == 0
+    assert len(client.messages.calls) == 1
     json.dumps(result)  # cached in Redis as JSON
 
 
@@ -692,15 +772,35 @@ async def test_classify_request_settings_per_sheet():
         fmt = call["output_config"]["format"]
         assert fmt["type"] == "json_schema"
         props = _hold_item_properties(fmt["schema"])
-        assert set(props["type"]["enum"]) == set(HOLD_TYPES) | {"unsure"}
-        assert set(props["type2"]["enum"]) == set(HOLD_TYPES) | {"none"}
+        # Spec (2026-11-28): no "unsure"; the model always gives its best guess.
+        type_enum = list(props["type"]["enum"])
+        assert sorted(type_enum) == sorted(HOLD_TYPES), type_enum
+        assert "unsure" not in type_enum
+        type2_enum = list(props["type2"]["enum"])
+        assert sorted(type2_enum) == sorted(list(HOLD_TYPES) + ["none"]), type2_enum
         assert any(hold_type.MACRO_VS_VOLUME in s for s in _strings(call)), "the macro vs volume rule is in the prompt"
-        # max_tokens = MAX_TOKENS_PER_HOLD x holds on the sheet + MAX_TOKENS_BASE
+        # max_tokens = MAX_TOKENS_PER_HOLD x ids asked for + MAX_TOKENS_BASE
         holds, rest = divmod(call["max_tokens"] - base, per_hold)
         assert rest == 0 and 1 <= holds <= MAX_CROPS_PER_SHEET, call["max_tokens"]
         holds_per_call.append(holds)
     assert sorted(holds_per_call) == sorted(len(_field(s, "ids")) for s in sheets)
     assert sum(c["max_tokens"] for c in calls) == per_hold * len(_classified_ids(dets)) + base * len(calls)
+
+
+@pytest.mark.anyio
+async def test_classify_first_pass_user_text_lists_every_id_on_its_sheet():
+    image = _photo((2000, 1500))
+    ids = _distinct_ids(60)
+    dets = _grid(60, classes=("HOLD", "VOLUME"), id_order=ids)
+    client = _ok_client(dets)
+
+    await classify(image, dets, client)
+
+    sheets = build_sheets(image, dets)
+    asked = [_numbers_in_user_text(c) & set(ids) for c in client.messages.calls]
+    assert sorted(sorted(a) for a in asked) == sorted(sorted(_field(s, "ids")) for s in sheets)
+    for call, a in zip(client.messages.calls, asked):
+        assert call["max_tokens"] == 60 * len(a) + 200
 
 
 @pytest.mark.anyio
@@ -767,7 +867,6 @@ async def test_classify_usage_is_summed_across_sheets_and_costed():
         "output_tokens": sum(100 + k for k in range(1, n + 1)),
     }
     assert isinstance(result["cost_usd"], (int, float)) and not isinstance(result["cost_usd"], bool)
-    assert result["cost_usd"] >= 0
     assert result["cost_usd"] > 0  # real tokens on a paid model cost something
     assert isinstance(result["seconds"], (int, float)) and result["seconds"] >= 0
 
@@ -795,11 +894,27 @@ async def test_classify_nothing_to_classify_makes_no_call(dets):
     assert result["types"] == []
     assert result["usage"] == {"input_tokens": 0, "output_tokens": 0}
     assert result["cost_usd"] == 0
-    assert result.get("failed_sheets", 0) == 0
+    assert result["retried_sheets"] == 0
+    assert result["failed_sheets"] == 0
 
 
 @pytest.mark.anyio
-async def test_classify_unsure_hold_never_keeps_a_type2():
+async def test_classify_makes_no_retry_calls_when_every_hold_is_typed():
+    image = _photo((2000, 1500))
+    dets = _grid(250, classes=("HOLD", "VOLUME"))
+    client = _ok_client(dets)
+
+    result = await classify(image, dets, client)
+
+    assert len(client.messages.calls) == len(build_sheets(image, dets))
+    assert result["retried_sheets"] == 0
+    assert result["failed_sheets"] == 0
+    assert result["types"] == _expected_types(dets)
+
+
+@pytest.mark.anyio
+async def test_classify_untyped_hold_never_keeps_a_type2():
+    # The fake gives the same answer to the retry, so ids 0 and 2 stay untyped.
     dets = _grid(3)
     answer = {"holds": [
         {"id": 0, "type": "unsure", "type2": "pinch", "confidence": 0.3},
@@ -811,28 +926,38 @@ async def test_classify_unsure_hold_never_keeps_a_type2():
     result = await classify(_photo(), dets, client)
 
     assert result["types"] == [
-        {"id": 0, "type": None, "type2": None, "confidence": 0.3, "source": "vlm"},
+        {"id": 0, "type": None, "type2": None, "confidence": None, "source": "vlm"},
         {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "source": "vlm"},
-        {"id": 2, "type": None, "type2": None, "confidence": 0.5, "source": "vlm"},
+        {"id": 2, "type": None, "type2": None, "confidence": None, "source": "vlm"},
     ]
+    assert len(client.messages.calls) == 2  # the first pass, then one retry
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
 
 
 @pytest.mark.anyio
-async def test_classify_unmentioned_hold_comes_back_unsure():
-    dets = _grid(5)
-    answer = {"holds": [{"id": 0, "type": "jug", "type2": "none", "confidence": 0.9}]}
+async def test_classify_hold_left_out_of_both_answers_stays_none():
+    ids = _distinct_ids(5)
+    dets = _grid(5, id_order=ids)
+    answer = {"holds": [{"id": ids[0], "type": "jug", "type2": "none", "confidence": 0.9}]}
     client = FakeAsyncClient(lambda n, kw: _text_response(json.dumps(answer)))
 
     result = await classify(_photo(), dets, client)
 
-    assert result["types"][0] == {"id": 0, "type": "jug", "type2": None, "confidence": 0.9, "source": "vlm"}
+    assert result["types"][0] == {"id": ids[0], "type": "jug", "type2": None, "confidence": 0.9, "source": "vlm"}
     for t in result["types"][1:]:
         assert t == {"id": t["id"], "type": None, "type2": None, "confidence": None, "source": "vlm"}
+    assert len(client.messages.calls) == 2
+    retry = client.messages.calls[1]
+    assert _numbers_in_user_text(retry) & set(ids) == set(ids[1:]), "the retry lists only the untyped ids"
+    assert retry["max_tokens"] == 60 * 4 + 200
+    assert result["failed_sheets"] == 1
 
 
-# Partial failure (spec, 2026-11-28): a failing sheet makes its holds "?",
-# the other sheets keep their types, the result counts "failed_sheets", and
-# HoldTypeError is raised only when every sheet fails.
+# --- classify: the retry pass (spec, "Slice 1 follow-ups", 2026-11-28/29) ----------
+# After the first pass, every sheet with an untyped hold is sent once more (same
+# image, only its untyped ids). Retry answers fill only the untyped ids. Still
+# untyped -> None. HoldTypeError only when every hold is untyped after it.
 
 SHEET_FAILURES = [
     pytest.param(anthropic.APIConnectionError(request=_REQUEST), id="connection"),
@@ -851,44 +976,290 @@ SHEET_FAILURES = [
 ]
 
 
+def _retry_setup(n=250, seed=5):
+    image = _photo((2000, 1500))
+    ids = _distinct_ids(n, seed)
+    dets = _grid(n, id_order=ids)
+    sheets = [frozenset(_field(s, "ids")) for s in build_sheets(image, dets)]
+    assert len(sheets) >= 3
+    return image, dets, ids, sheets
+
+
+def _sheet_of(sheets, id_):
+    [sheet] = [s for s in sheets if id_ in s]
+    return sheet
+
+
+def _fail_first_attempt_of(targets, failure):
+    # plan for SheetClient: the sheets holding any of `targets` fail their
+    # first call; everything else answers normally.
+    def plan(attempt, sheet_ids, asked):
+        return failure if attempt == 1 and sheet_ids & set(targets) else None
+    return plan
+
+
+def _fail_every_attempt_of(targets, failure):
+    def plan(attempt, sheet_ids, asked):
+        return failure if sheet_ids & set(targets) else None
+    return plan
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", SHEET_FAILURES)
-async def test_classify_one_failing_sheet_makes_only_its_holds_unsure(failure):
-    image = _photo((2000, 1500))
-    dets = _grid(250)
-    client = _client_failing_calls(dets, {2}, failure)
+async def test_classify_sheet_that_fails_first_is_retried_and_gets_its_types(failure):
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_first_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
 
-    result = await classify(image, dets, client)
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
 
-    assert len(client.messages.calls) >= 3
     assert result["status"] == "done"
-    assert result["failed_sheets"] == 1
-    _assert_failed_sheets_are_unsure(result, image, dets, 1)
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+    assert len(client.messages.calls) == len(sheets) + 1
+    [retry] = client.retry_calls  # same sheet image as its first call
+    failed_sheet = _sheet_of(sheets, target)
+    assert _numbers_in_user_text(retry) & set(ids) == failed_sheet, "every id of a failed sheet is untyped"
+    assert retry["max_tokens"] == 60 * len(failed_sheet) + 200
     json.dumps(result)
 
 
 @pytest.mark.anyio
-async def test_classify_two_failing_sheets_are_counted():
-    image = _photo((2000, 1500))
-    dets = _grid(250)
-    client = _client_failing_calls(dets, {1, 3}, _text_response("", stop_reason="refusal"))
+async def test_classify_retry_sends_the_same_sheet_image():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[100]
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = SheetClient(_fail_first_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    [(key, calls)] = [(k, c) for k, c in client.by_sheet.items() if len(c) > 1]
+    assert len(calls) == 2
+    assert key and _image_key(calls[0]) == _image_key(calls[1])
+    assert client.first_ids[key] == _sheet_of(sheets, target)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        anthropic.APIConnectionError(request=_REQUEST),
+        _text_response("", stop_reason="refusal"),
+        _text_response("not json"),
+        KeyError("boom"),
+        _usage_none,
+    ],
+    ids=["connection", "refusal", "invalid-json", "KeyError", "usage-None"],
+)
+async def test_classify_sheet_that_fails_twice_leaves_only_its_holds_none(failure):
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_every_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    assert result["status"] == "done"
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
+    assert len(client.messages.calls) == len(sheets) + 1
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert {t["id"] for t in result["types"] if t["type"] is None} == _sheet_of(sheets, target)
+
+
+@pytest.mark.anyio
+async def test_classify_two_failed_sheets_one_recovers_on_retry():
+    image, dets, ids, sheets = _retry_setup()
+    recovers, stays = ids[3], ids[240]
+    assert _sheet_of(sheets, recovers) != _sheet_of(sheets, stays)
+    failure = _status_error(anthropic.InternalServerError, 500)
+
+    def plan(attempt, sheet_ids, asked):
+        if recovers in sheet_ids:
+            return failure if attempt == 1 else None
+        if stays in sheet_ids:
+            return failure
+        return None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    assert result["retried_sheets"] == 2
+    assert result["failed_sheets"] == 1
+    assert len(client.messages.calls) == len(sheets) + 2
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert {t["id"] for t in result["types"] if t["type"] is None} == _sheet_of(sheets, stays)
+
+
+def _leave_out(dets, leave_out=(), type_override=None):
+    # A failure function for SheetClient: a valid answer that leaves out some
+    # ids or gives them a type not in HOLD_TYPES.
+    text = json.dumps(_answer_all(dets, leave_out=leave_out, type_override=type_override))
+    return lambda good_text: _text_response(text, input_tokens=900, output_tokens=90)
+
+
+@pytest.mark.anyio
+async def test_classify_id_left_out_is_retried_alone_and_first_pass_types_are_kept():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    sheet = _sheet_of(sheets, target)
+    first = _leave_out(dets, leave_out={target})
+    # The retry answers every id with a different type: only the target may take it.
+    retry_text = json.dumps(_answer_all(dets, shift=3, confidence=0.55))
+
+    def plan(attempt, sheet_ids, asked):
+        return first if attempt == 1 and target in sheet_ids else None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids, retry_text=retry_text)
+
+    result = await classify(image, dets, client)
+
+    expected = _expected_types(dets)
+    for t in expected:
+        if t["id"] == target:
+            t.update(type=_type_for(target, 3), confidence=0.55)
+    assert result["types"] == expected
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+    [retry] = client.retry_calls
+    asked = _numbers_in_user_text(retry) & set(ids)
+    assert asked == {target}, "the retry lists only the untyped id"
+    assert not asked & (sheet - {target})
+    assert retry["max_tokens"] == 60 * 1 + 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_type", ["unsure", "banana", "", None])
+async def test_classify_type_not_in_the_list_is_retried(bad_type):
+    image, dets, ids, sheets = _retry_setup()
+    sheet = sorted(_sheet_of(sheets, ids[37]))
+    bad = set(sheet[:2])
+    first = _leave_out(dets, type_override={i: bad_type for i in bad})
+
+    def plan(attempt, sheet_ids, asked):
+        return first if attempt == 1 and sheet_ids & bad else None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+    [retry] = client.retry_calls
+    assert _numbers_in_user_text(retry) & set(ids) == bad
+    assert retry["max_tokens"] == 60 * 2 + 200
+
+
+@pytest.mark.anyio
+async def test_classify_id_left_out_of_both_answers_is_none_and_the_rest_keep_their_types():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    missing = _leave_out(dets, leave_out={target})
+    client = SheetClient(lambda attempt, sheet_ids, asked: missing if target in sheet_ids else None, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    expected = _expected_types(dets)
+    for t in expected:
+        if t["id"] == target:
+            t.update(type=None, type2=None, confidence=None)
+    assert result["status"] == "done"
+    assert result["types"] == expected
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
+
+
+@pytest.mark.anyio
+async def test_classify_retry_that_fails_keeps_the_first_pass_types_of_its_sheet():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    missing = _leave_out(dets, leave_out={target})
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+
+    def plan(attempt, sheet_ids, asked):
+        if target not in sheet_ids:
+            return None
+        return missing if attempt == 1 else failure
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    untyped = {t["id"] for t in result["types"] if t["type"] is None}
+    assert untyped == {target}
+    assert result["failed_sheets"] == 1
+    assert result["retried_sheets"] == 1
+
+
+@pytest.mark.anyio
+async def test_classify_usage_includes_the_retry_calls():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    missing = _leave_out(dets, leave_out={target})  # 900 in / 90 out
+    client = SheetClient(_fail_first_attempt_of([target], missing), json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    n = len(client.messages.calls)
+    assert n == len(sheets) + 1
+    # Every call but the target's first answered with 1000+n / 100+n tokens.
+    target_first = next(k for k, kw in enumerate(client.messages.calls, 1) if target in _numbers_in_user_text(kw) and kw is not client.retry_calls[0])
+    assert result["usage"] == {
+        "input_tokens": 900 + sum(1000 + k for k in range(1, n + 1) if k != target_first),
+        "output_tokens": 90 + sum(100 + k for k in range(1, n + 1) if k != target_first),
+    }
+
+
+@pytest.mark.anyio
+async def test_classify_every_sheet_failing_first_then_recovering_is_all_typed():
+    image, dets, ids, sheets = _retry_setup()
+    failure = _text_response("", stop_reason="refusal")
+    client = SheetClient(lambda attempt, sheet_ids, asked: failure if attempt == 1 else None, json.dumps(_answer_all(dets)), ids)
 
     result = await classify(image, dets, client)
 
     assert result["status"] == "done"
-    assert result["failed_sheets"] == 2
-    _assert_failed_sheets_are_unsure(result, image, dets, 2)
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == len(sheets)
+    assert result["failed_sheets"] == 0
+    assert len(client.messages.calls) == 2 * len(sheets)
+
+
+@pytest.mark.anyio
+async def test_classify_only_one_sheet_typed_after_the_retry_is_not_an_error():
+    image, dets, ids, sheets = _retry_setup()
+    survivor = ids[0]
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+
+    def plan(attempt, sheet_ids, asked):
+        if survivor in sheet_ids and attempt == 2:
+            return None
+        return failure
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client)
+
+    assert result["status"] == "done"
+    assert result["retried_sheets"] == len(sheets)
+    assert result["failed_sheets"] == len(sheets) - 1
+    assert {t["id"] for t in result["types"] if t["type"] is not None} == _sheet_of(sheets, survivor)
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", SHEET_FAILURES)
-async def test_classify_every_sheet_failing_raises_hold_type_error(failure):
+async def test_classify_every_sheet_failing_both_passes_raises_hold_type_error(failure):
+    image = _photo((2000, 1500))
     dets = _grid(250)
     client = _client_failing_calls(dets, EVERY_CALL, failure)
+    n = len(build_sheets(image, dets))
 
     with pytest.raises(HoldTypeError):
-        await classify(_photo((2000, 1500)), dets, client)
-    assert len(client.messages.calls) >= 3
+        await classify(image, dets, client)
+    assert n >= 3
+    assert len(client.messages.calls) == 2 * n, "each sheet is sent once more before giving up"
 
 
 @pytest.mark.anyio
@@ -907,62 +1278,165 @@ async def test_classify_every_sheet_failing_raises_hold_type_error(failure):
         _text_response("not json"),
         _text_response(""),
         _text_response(None, content=[]),
+        _text_response(json.dumps({"holds": []})),
+        _text_response(json.dumps({"holds": [{"id": i, "type": "unsure", "type2": "none", "confidence": 0.1} for i in range(10)]})),
         KeyError("boom"),
         _usage_none,
         _content_none,
     ],
     ids=["connection", "500", "429", "401", "400", "no-credentials", "refusal-empty", "refusal-text",
-         "max_tokens", "invalid-json", "empty-text", "no-content", "KeyError", "usage-None", "content-None"],
+         "max_tokens", "invalid-json", "empty-text", "no-content", "no-holds", "all-unsure", "KeyError",
+         "usage-None", "content-None"],
 )
 async def test_classify_small_photo_whose_sheets_all_fail_raises_hold_type_error(failure):
+    image = _photo()
     dets = _grid(10)
     client = _client_failing_calls(dets, EVERY_CALL, failure)
 
     with pytest.raises(HoldTypeError):
-        await classify(_photo(), dets, client)
+        await classify(image, dets, client)
+    assert len(client.messages.calls) == 2 * len(build_sheets(image, dets))
+
+
+@pytest.mark.anyio
+async def test_classify_retry_pass_starts_after_every_first_pass_sheet_has_finished():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    delay = 0.2
+    client = SheetClient(_fail_first_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids, delay=delay)
+
+    await classify(image, dets, client)
+
+    n = len(sheets)
+    times = client.messages.call_times
+    assert len(times) == n + 1
+    first_pass_ends = max(times[:n]) + delay
+    # Each first-pass call answers `delay` after it starts; the retry starts later.
+    assert times[n] >= first_pass_ends - 0.05, (times[n], first_pass_ends)
+
+
+@pytest.mark.anyio
+async def test_classify_retry_pass_shares_the_call_limit(monkeypatch):
+    monkeypatch.setattr(hold_type, "MAX_CONCURRENT_CALLS", 2)
+    image, dets, ids, sheets = _retry_setup()
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = SheetClient(lambda attempt, sheet_ids, asked: failure if attempt == 1 else None, json.dumps(_answer_all(dets)), ids, delay=0.03)
+
+    result = await classify(image, dets, client)
+
+    assert len(client.retry_calls) == len(sheets)
+    assert client.messages.max_in_flight == 2
+    assert result["types"] == _expected_types(dets)
+
+
+@pytest.mark.anyio
+async def test_two_photos_retrying_at_once_share_the_call_limit(monkeypatch):
+    monkeypatch.setattr(hold_type, "MAX_CONCURRENT_CALLS", 2)
+    ids = _distinct_ids(250)
+    dets = _grid(250, id_order=ids)
+    failure = _status_error(anthropic.InternalServerError, 500)
+    # One fake shared by both photos; sheets are told apart by their image.
+    client = SheetClient(lambda attempt, sheet_ids, asked: failure if attempt == 1 else None, json.dumps(_answer_all(dets)), ids, delay=0.03)
+
+    a, b = await asyncio.gather(
+        classify(_photo((2000, 1500), seed=1), dets, client),
+        classify(_photo((2000, 1500), seed=2), dets, client),
+    )
+
+    assert client.messages.max_in_flight <= 2
+    assert client.retry_calls
+    assert a["types"] == b["types"] == _expected_types(dets)
 
 
 # --- classify: limits ---------------------------------------------------------------
 
 
-def _tight_limits(monkeypatch, sheet_s, min_call_s=0.05, request_s=None, slots=None):
-    # Small time limits, kept in the spec's order: MIN_CALL < REQUEST <= SHEET.
+def _tight_limits(monkeypatch, sheet_s, min_call_s=0.05, request_s=None, retry_s=None, slots=None):
+    # Small time limits, kept in the spec's order: MIN_CALL < RETRY,
+    # REQUEST <= SHEET.
     monkeypatch.setattr(hold_type, "SHEET_TIMEOUT_S", sheet_s)
     monkeypatch.setattr(hold_type, "MIN_CALL_SECONDS", min_call_s)
     monkeypatch.setattr(hold_type, "REQUEST_TIMEOUT_S", sheet_s if request_s is None else request_s)
+    monkeypatch.setattr(hold_type, "RETRY_TIMEOUT_S", sheet_s if retry_s is None else retry_s)
     if slots is not None:
         monkeypatch.setattr(hold_type, "MAX_CONCURRENT_CALLS", slots)
 
 
 @pytest.mark.anyio
-async def test_classify_sheet_that_never_answers_fails_at_the_time_limit(monkeypatch):
-    _tight_limits(monkeypatch, sheet_s=0.3)
-    image = _photo((2000, 1500))
-    dets = _grid(250)
-    client = _client_failing_calls(dets, {2}, HANG)
+async def test_classify_sheet_that_never_answers_fails_at_the_time_limits(monkeypatch):
+    _tight_limits(monkeypatch, sheet_s=0.3, retry_s=0.4)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_every_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids)
 
-    result = await asyncio.wait_for(classify(image, dets, client), timeout=10)
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=20)
+    elapsed = time.perf_counter() - start
 
     assert result["status"] == "done"
+    assert result["retried_sheets"] == 1
     assert result["failed_sheets"] == 1
-    _assert_failed_sheets_are_unsure(result, image, dets, 1)
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    [retry] = client.retry_calls
+    assert 0 < _timeout_seconds(retry.get("timeout")) <= 0.4 + 1e-6
+    # Both limits (0.3 + 0.4 s) plus building the sheets; far below wait_for's 20 s.
+    assert elapsed < 8.0, elapsed
+
+
+@pytest.mark.anyio
+async def test_classify_sheet_that_hangs_first_is_typed_by_the_retry(monkeypatch):
+    _tight_limits(monkeypatch, sheet_s=0.3, retry_s=2.0)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_first_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=20)
+
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_retry_time_counts_from_the_start_of_the_retry_pass(monkeypatch):
+    # The first pass waits the full 1.2 s for a hanging sheet; its retry answers
+    # 0.5 s later. Counted from the start of classify, 1.5 s would have run out
+    # (1.2 + 0.5 > 1.5); counted from the retry pass, there's 1 s to spare.
+    _tight_limits(monkeypatch, sheet_s=1.2, retry_s=1.5)
+    image, dets, ids, sheets = _retry_setup()
+    n = len(sheets)
+    target = ids[37]
+    client = SheetClient(
+        _fail_first_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids,
+        delay=lambda k: 0.5 if k > n else 0.0,
+    )
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=20)
+
+    assert len(client.retry_calls) == 1
+    assert result["types"] == _expected_types(dets)
+    assert result["failed_sheets"] == 0
 
 
 @pytest.mark.anyio
 async def test_classify_photo_whose_only_sheet_never_answers_raises(monkeypatch):
-    _tight_limits(monkeypatch, sheet_s=0.3)
+    _tight_limits(monkeypatch, sheet_s=0.3, retry_s=0.3)
+    image = _photo((2000, 1500))
+    dets = _grid(5)
     client = FakeAsyncClient(lambda n, kw: HANG)
 
     with pytest.raises(HoldTypeError):
-        await asyncio.wait_for(classify(_photo((2000, 1500)), _grid(5), client), timeout=10)
+        await asyncio.wait_for(classify(image, dets, client), timeout=10)
+    assert len(client.messages.calls) == 2 * len(build_sheets(image, dets))
 
 
 @pytest.mark.anyio
 async def test_classify_time_limit_includes_waiting_for_a_call_slot(monkeypatch):
     # One call slot and every call hangs. If waiting for the slot didn't count
-    # towards SHEET_TIMEOUT_S, the sheets would time out one after another.
-    timeout = 0.3
-    _tight_limits(monkeypatch, sheet_s=timeout, slots=1)
+    # towards the limits, the sheets would time out one after another.
+    sheet_s, retry_s = 0.5, 0.5
+    _tight_limits(monkeypatch, sheet_s=sheet_s, retry_s=retry_s, slots=1)
     image = _photo((2000, 1500))
     dets = _grid(250)
     t0 = time.perf_counter()
@@ -976,18 +1450,18 @@ async def test_classify_time_limit_includes_waiting_for_a_call_slot(monkeypatch)
         await asyncio.wait_for(classify(image, dets, client), timeout=60)
     elapsed = time.perf_counter() - start
 
-    one_after_another = build_s + n * timeout
-    together = build_s + timeout
+    one_after_another = build_s + n * (sheet_s + retry_s)
+    together = build_s + sheet_s + retry_s
     assert elapsed < (one_after_another + together) / 2, f"{elapsed:.2f}s for {n} sheets"
     assert client.messages.max_in_flight <= 1
 
 
 @pytest.mark.anyio
 async def test_classify_sheet_with_too_little_time_left_is_not_sent(monkeypatch):
-    # One slot, the first call hangs. The other sheets get the slot only when
-    # the first times out at 0.5 s, with less than MIN_CALL_SECONDS (0.3) left,
-    # so they're never sent. Every sheet fails.
-    _tight_limits(monkeypatch, sheet_s=0.5, min_call_s=0.3, slots=1)
+    # One slot, every call hangs. In each pass the first sheet sent holds the
+    # slot until its limit (1 s); the others then have less than
+    # MIN_CALL_SECONDS (0.5) left, so they're never sent. One call per pass.
+    _tight_limits(monkeypatch, sheet_s=1.0, min_call_s=0.5, retry_s=1.0, slots=1)
     image = _photo((2000, 1500))
     dets = _grid(250)
     assert len(build_sheets(image, dets)) >= 3
@@ -996,50 +1470,85 @@ async def test_classify_sheet_with_too_little_time_left_is_not_sent(monkeypatch)
     with pytest.raises(HoldTypeError):
         await asyncio.wait_for(classify(image, dets, client), timeout=10)
 
-    assert len(client.messages.calls) == 1
+    assert len(client.messages.calls) == 2
 
 
 @pytest.mark.anyio
-async def test_classify_unsent_sheets_get_unsure_and_the_sent_one_keeps_its_types(monkeypatch):
-    # One slot; the first call answers after 0.25 s. By then the other sheets
-    # have 0.25 s left (< MIN_CALL_SECONDS 0.3), so they're not sent: "?".
-    _tight_limits(monkeypatch, sheet_s=0.5, min_call_s=0.3, slots=1)
+async def test_classify_sheets_not_sent_in_the_first_pass_are_sent_in_the_retry(monkeypatch):
+    # One slot; the first call answers after 1.2 s. By then the other sheets
+    # have at most 0.8 s left (< MIN_CALL_SECONDS 1.2), so they're not sent in
+    # the first pass. The retry pass (3 s, answers at once) sends and types them.
+    _tight_limits(monkeypatch, sheet_s=2.0, min_call_s=1.2, retry_s=3.0, slots=1)
     image = _photo((2000, 1500))
     dets = _grid(250)
     n = len(build_sheets(image, dets))
     assert n >= 3
-    good = json.dumps(_answer_all(dets, with_unsure=False))
-    client = FakeAsyncClient(lambda k, kw: _text_response(good), delay=0.25)
+    good = json.dumps(_answer_all(dets))
+    client = FakeAsyncClient(lambda k, kw: _text_response(good), delay=lambda k: 1.2 if k == 1 else 0.0)
 
-    result = await asyncio.wait_for(classify(image, dets, client), timeout=10)
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=20)
 
-    assert len(client.messages.calls) == 1
+    assert len(client.messages.calls) == n  # 1 in the first pass, n - 1 in the retry
     assert result["status"] == "done"
-    assert result["failed_sheets"] == n - 1
-    _assert_failed_sheets_are_unsure(result, image, dets, n - 1)
+    assert result["retried_sheets"] == n - 1
+    assert result["failed_sheets"] == 0
+    assert result["types"] == _expected_types(dets)
+
+
+def _assert_timeouts_within(calls, times, deadline_at, request_s, slack=0.15):
+    for call, t in zip(calls, times):
+        timeout = _timeout_seconds(call.get("timeout"))
+        assert 0 < timeout <= request_s + 1e-6, timeout
+        time_left_at_most = deadline_at - t
+        assert timeout <= time_left_at_most + slack, (timeout, time_left_at_most)
 
 
 @pytest.mark.anyio
 async def test_classify_request_timeout_is_the_smaller_of_request_timeout_and_time_left(monkeypatch):
-    # One slot, each call takes 0.3 s: call k starts about 0.3 x (k-1) s in, so
-    # its time left (and its timeout) shrinks below REQUEST_TIMEOUT_S (0.8).
-    sheet_s, request_s = 1.0, 0.8
-    _tight_limits(monkeypatch, sheet_s=sheet_s, min_call_s=0.1, request_s=request_s, slots=1)
+    # One slot, each call takes 0.2 s, and the sheet limit lets every sheet be
+    # sent: call k starts about 0.2 x (k-1) s in, so the last calls' time left
+    # (and their timeout) drops below REQUEST_TIMEOUT_S (0.6).
     image = _photo((2000, 1500))
-    dets = _grid(250)
-    good = json.dumps(_answer_all(dets, with_unsure=False))
-    client = FakeAsyncClient(lambda k, kw: _text_response(good), delay=0.3)
+    dets = _grid(60)
+    n = len(build_sheets(image, dets))
+    sheet_s, request_s = 0.2 * (n - 1) + 0.45, 0.6
+    _tight_limits(monkeypatch, sheet_s=sheet_s, min_call_s=0.05, request_s=request_s, retry_s=1.0, slots=1)
+    good = json.dumps(_answer_all(dets))
+    client = FakeAsyncClient(lambda k, kw: _text_response(good), delay=0.2)
 
-    await asyncio.wait_for(classify(image, dets, client), timeout=10)
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
 
     calls, times = client.messages.calls, client.messages.call_times
-    assert len(calls) >= 2
-    first = times[0]  # each sheet's clock started no later than the first call
-    for call, t in zip(calls, times):
-        timeout = _timeout_seconds(call.get("timeout"))
-        assert 0 < timeout <= request_s + 1e-6, timeout
-        time_left_at_most = first + sheet_s - t
-        assert timeout <= time_left_at_most + 0.05, (timeout, time_left_at_most)
+    assert len(calls) == n and result["retried_sheets"] == 0
+    # Each sheet's clock started no later than the first call.
+    _assert_timeouts_within(calls, times, times[0] + sheet_s, request_s)
+    assert _timeout_seconds(calls[-1].get("timeout")) < request_s, "the last call should be capped by its time left"
+
+
+@pytest.mark.anyio
+async def test_classify_retry_request_timeout_is_the_smaller_of_request_timeout_and_retry_time_left(monkeypatch):
+    # Every first call fails at once; the retries (one slot, 0.2 s each) share
+    # the retry pass's RETRY_TIMEOUT_S, so the last ones get less than
+    # REQUEST_TIMEOUT_S (0.6).
+    image = _photo((2000, 1500))
+    ids = _distinct_ids(60)
+    dets = _grid(60, id_order=ids)
+    n = len(build_sheets(image, dets))
+    retry_s, request_s = 0.2 * (n - 1) + 0.45, 0.6
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=0.05, request_s=request_s, retry_s=retry_s, slots=1)
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = SheetClient(
+        lambda attempt, sheet_ids, asked: failure if attempt == 1 else None, json.dumps(_answer_all(dets)), ids,
+        delay=lambda k: 0.2 if k > n else 0.0,
+    )
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    calls, times = client.messages.calls, client.messages.call_times
+    assert len(calls) == 2 * n and result["failed_sheets"] == 0
+    # The retry pass started no later than its first call.
+    _assert_timeouts_within(calls[n:], times[n:], times[n] + retry_s, request_s)
+    assert _timeout_seconds(calls[-1].get("timeout")) < request_s, "the last retry should be capped by its time left"
 
 
 @pytest.mark.anyio
@@ -1072,7 +1581,7 @@ async def test_two_photos_at_once_share_the_call_limit(monkeypatch):
 
 @pytest.mark.anyio
 async def test_default_call_limit_holds_across_photos():
-    # Unpatched: at most MAX_CONCURRENT_CALLS (8) across three photos at once.
+    # Unpatched: at most MAX_CONCURRENT_CALLS (16) across three photos at once.
     image = _photo((2000, 1500))
     dets = _grid(250)
     n = len(build_sheets(image, dets))
@@ -1081,7 +1590,7 @@ async def test_default_call_limit_holds_across_photos():
     results = await asyncio.gather(*(classify(image, dets, client) for _ in range(3)))
 
     assert len(client.messages.calls) == 3 * n
-    assert min(8, n) <= client.messages.max_in_flight <= hold_type.MAX_CONCURRENT_CALLS == 8
+    assert min(16, n) <= client.messages.max_in_flight <= hold_type.MAX_CONCURRENT_CALLS == 16
     assert all(r["types"] == _expected_types(dets) for r in results)
 
 
@@ -1106,3 +1615,214 @@ async def test_classify_does_not_keep_the_photo_after_building_sheets():
 
     assert result["status"] == "done"
     assert alive_during_calls and not any(alive_during_calls), "the photo is still referenced while the calls run"
+
+
+# --- classify: overall budget (spec, "Overall budget", human 2026-11-29) ------------
+# classify(image, detections, client, budget_s=None). budget_s bounds the whole
+# call from when classify starts, building the sheets included. The first pass
+# gets min(SHEET_TIMEOUT_S, left); the retry pass min(RETRY_TIMEOUT_S, left),
+# skipped (no calls, holds stay untyped) when that's under MIN_CALL_SECONDS.
+
+
+def _slow_build_sheets(monkeypatch, delay):
+    # The spec says classify builds the sheets itself; make that take `delay`
+    # longer. Returns a list that records each call, so a test can check the
+    # slow version was really used.
+    real = hold_type.build_sheets
+    used = []
+
+    def slow(*args, **kwargs):
+        used.append(time.perf_counter())
+        time.sleep(delay)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hold_type, "build_sheets", slow)
+    return used
+
+
+def _assert_used(used):
+    assert used, "classify didn't call hold_type.build_sheets, so the slow build wasn't exercised"
+
+
+@pytest.mark.anyio
+async def test_classify_budget_includes_building_the_sheets(monkeypatch):
+    # Building takes 0.8 s of a 2 s budget; every call hangs. The first pass
+    # gets what's left (~1.2 s, not SHEET_TIMEOUT_S 5 s), and nothing is left
+    # for the retry pass, so no retry call is made. Enough call slots for every
+    # sheet, so none waits for one.
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=0.2, retry_s=5.0, slots=64)
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+    n = len(build_sheets(image, dets))
+    assert n >= 3
+    budget = 2.0
+    used = _slow_build_sheets(monkeypatch, 0.8)
+    client = FakeAsyncClient(lambda k, kw: HANG)
+
+    start = time.perf_counter()
+    with pytest.raises(HoldTypeError):
+        await asyncio.wait_for(classify(image, dets, client, budget_s=budget), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    _assert_used(used)
+    assert len(client.messages.calls) == n, "first pass only: no time left for the retry pass"
+    assert budget - 0.4 <= elapsed <= budget + 0.5, f"{elapsed:.2f}s for a {budget}s budget"
+    # Each request's timeout is no more than the budget's time left.
+    _assert_timeouts_within(client.messages.calls, client.messages.call_times, start + budget, 5.0)
+
+
+@pytest.mark.anyio
+async def test_classify_budget_used_up_by_building_makes_no_calls(monkeypatch):
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=0.05, retry_s=5.0)
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+    used = _slow_build_sheets(monkeypatch, 0.8)
+    client = _ok_client(dets)
+
+    start = time.perf_counter()
+    with pytest.raises(HoldTypeError):  # every hold untyped
+        await asyncio.wait_for(classify(image, dets, client, budget_s=0.5), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    _assert_used(used)
+    assert client.messages.calls == []
+    assert elapsed < 0.8 + 1.5, elapsed  # the build, plus nothing like the 5 s limits
+
+
+@pytest.mark.anyio
+async def test_classify_budget_caps_the_retry_pass(monkeypatch):
+    # One sheet hangs in both passes. The first pass ends at SHEET_TIMEOUT_S
+    # (0.5 s); the retry gets what's left of a 1.6 s budget, not
+    # RETRY_TIMEOUT_S (5 s).
+    _tight_limits(monkeypatch, sheet_s=0.5, min_call_s=0.2, retry_s=5.0)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_every_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids)
+    budget = 1.6
+
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=budget), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    assert result["status"] == "done"
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert budget - 0.4 <= elapsed <= budget + 0.5, f"{elapsed:.2f}s for a {budget}s budget"
+    [retry] = client.retry_calls
+    retry_at = client.messages.call_times[client.messages.calls.index(retry)]
+    assert _timeout_seconds(retry.get("timeout")) <= start + budget - retry_at + 0.15
+
+
+@pytest.mark.anyio
+async def test_classify_budget_skips_the_retry_when_under_min_call_seconds_is_left(monkeypatch):
+    # The first call fails after 2.2 s of a 3 s budget; the others answer at
+    # once. Under 0.8 s is left, less than MIN_CALL_SECONDS (1.2), so there's
+    # no retry pass: that sheet's holds stay untyped, the rest keep theirs.
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=1.2, retry_s=5.0)
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+    n = len(build_sheets(image, dets))
+    assert n >= 3
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = _client_failing_calls(dets, {1}, failure, delay=lambda k: 2.2 if k == 1 else 0.0)
+
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=3.0), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    assert len(client.messages.calls) == n, "no retry call"
+    assert result["status"] == "done"
+    assert result["retried_sheets"] == 0
+    assert result["failed_sheets"] == 1
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert elapsed <= 3.0 + 0.5, elapsed
+
+
+@pytest.mark.anyio
+async def test_classify_same_failure_without_a_budget_is_retried(monkeypatch):
+    # Control for the test above: with budget_s=None the retry pass runs as
+    # before and types the failed sheet.
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=1.2, retry_s=5.0)
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+    n = len(build_sheets(image, dets))
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = _client_failing_calls(dets, {1}, failure, delay=lambda k: 2.2 if k == 1 else 0.0)
+
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=None), timeout=30)
+
+    assert len(client.messages.calls) == n + 1
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+    assert result["types"] == _expected_types(dets)
+
+
+@pytest.mark.anyio
+async def test_classify_budget_none_does_not_count_the_build_time(monkeypatch):
+    # A slow build (0.6 s) with no budget: the first pass still gets its full
+    # SHEET_TIMEOUT_S and the retry its full RETRY_TIMEOUT_S, so a sheet that
+    # hangs first is typed by its retry.
+    _tight_limits(monkeypatch, sheet_s=0.4, retry_s=0.8)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    used = _slow_build_sheets(monkeypatch, 0.6)
+    client = SheetClient(_fail_first_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=None), timeout=30)
+
+    _assert_used(used)
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_budget_none_gives_the_same_result_as_no_budget():
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+
+    a = await classify(image, dets, _ok_client(dets))
+    b = await classify(image, dets, _ok_client(dets), budget_s=None)
+
+    assert a["types"] == b["types"] == _expected_types(dets)
+    assert a["retried_sheets"] == b["retried_sheets"] == 0
+    assert a["usage"] == b["usage"]
+
+
+@pytest.mark.anyio
+async def test_classify_large_budget_does_not_extend_the_time_limits(monkeypatch):
+    # The budget only ever shortens: with 30 s to spare, a sheet that hangs in
+    # both passes still fails at SHEET_TIMEOUT_S + RETRY_TIMEOUT_S.
+    _tight_limits(monkeypatch, sheet_s=0.3, retry_s=0.4)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_every_attempt_of([target], HANG), json.dumps(_answer_all(dets)), ids)
+
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=30), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert elapsed < 0.3 + 0.4 + 2.0, elapsed  # far below the 30 s budget
+
+
+@pytest.mark.anyio
+async def test_classify_ample_budget_types_everything_as_before():
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+
+    result = await classify(image, dets, _ok_client(dets), budget_s=17)
+
+    assert result["status"] == "done"
+    assert result["types"] == _expected_types(dets)
+    assert result["retried_sheets"] == 0 and result["failed_sheets"] == 0
+
+
+def test_other_definition_is_not_a_hidden_unsure():
+    # Review of the follow-ups (2026-11-29): "Other" no longer says "or unclear".
+    from wall_analysis import hold_type_defs
+
+    assert "unclear" not in hold_type_defs.HOLD_TYPE_DEFINITIONS["other"].lower()

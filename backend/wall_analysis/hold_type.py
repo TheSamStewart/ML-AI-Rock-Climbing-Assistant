@@ -58,20 +58,23 @@ JPEG_QUALITY = 85
 MAX_TOKENS_PER_HOLD = 60
 MAX_TOKENS_BASE = 200
 
-#Time limits. Calls normally take 2-4 s (spec AC 1: 5 s target). One SDK
-#retry (get_async_client) at most; each attempt is cut at REQUEST_TIMEOUT_S,
-#and the whole sheet - retries and waiting for a call slot included - at
-#SHEET_TIMEOUT_S, after which its holds get "?" (spec: partial failure).
-REQUEST_TIMEOUT_S = 15.0
-SHEET_TIMEOUT_S = 20.0
-#A sheet that only gets its call slot with less than this left of its
-#SHEET_TIMEOUT_S isn't sent: it couldn't finish, and a started call may be billed.
-MIN_CALL_SECONDS = 5.0
-#These must stay in order: MIN_CALL_SECONDS < REQUEST_TIMEOUT_S <=
-#SHEET_TIMEOUT_S < api.main.HOLD_TYPES_MAX_WAIT_SECONDS < HOLD_TYPES_STALE_SECONDS.
-#Requests in flight at once, across every photo this process is classifying,
-#so a burst of uploads can't run into the API's rate limit all at once.
-MAX_CONCURRENT_CALLS = 8
+#Time limits. Calls normally take 2-4 s (spec AC 1: 5 s target). The SDK
+#doesn't retry (get_async_client); the retry pass does instead. In the first
+#pass each sheet - waiting for a call slot included - is cut at
+#SHEET_TIMEOUT_S; any hold still untyped then gets one retry pass, whose
+#sheets each have RETRY_TIMEOUT_S from the start of that pass.
+REQUEST_TIMEOUT_S = 10.0
+SHEET_TIMEOUT_S = 10.0
+RETRY_TIMEOUT_S = 6.0
+#A sheet that only gets its call slot with less than this left isn't sent:
+#it couldn't finish, and a started call may be billed.
+MIN_CALL_SECONDS = 3.0
+#These must stay in order: MIN_CALL_SECONDS < RETRY_TIMEOUT_S,
+#REQUEST_TIMEOUT_S <= SHEET_TIMEOUT_S, and SHEET_TIMEOUT_S + RETRY_TIMEOUT_S
+#< api.main.HOLD_TYPES_MAX_WAIT_SECONDS < HOLD_TYPES_STALE_SECONDS.
+#Requests in flight at once, across every photo this process is classifying
+#(both passes), so a burst of uploads can't run into the API's rate limit.
+MAX_CONCURRENT_CALLS = 16
 
 
 SYSTEM_PROMPT = (
@@ -82,9 +85,10 @@ SYSTEM_PROMPT = (
     "Hold types (pick the best one for each hold):\n"
     + "\n".join(f"- {name}: {text}" for name, text in HOLD_TYPE_DEFINITIONS.items())
     + f"\n\nMacro vs volume: {MACRO_VS_VOLUME}\n\n"
-    "For each hold give: type (one of the types above, or \"unsure\" only if you really can't tell), "
+    "For each hold give: type (one of the types above; always give your best guess, even when it's hard to tell), "
     "type2 (a second type when the hold is genuinely both, e.g. a sloping pinch, otherwise \"none\"), "
-    "and confidence (0 to 1, how likely your type is right). Answer for every id on the sheet."
+    "and confidence (0 to 1, how likely your type is right; use a low confidence when you're guessing). "
+    "Answer for every id you are asked about."
 )
 
 ANSWER_SCHEMA = {
@@ -96,7 +100,8 @@ ANSWER_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "id": {"type": "integer"},
-                    "type": {"type": "string", "enum": [*HOLD_TYPES, "unsure"]},
+                    #No "unsure": every hold gets a best guess (spec, 2026-11-28).
+                    "type": {"type": "string", "enum": list(HOLD_TYPES)},
                     "type2": {"type": "string", "enum": [*HOLD_TYPES, "none"]},
                     "confidence": {"type": "number"},
                 },
@@ -113,7 +118,7 @@ ANSWER_SCHEMA = {
 class HoldTypeError(RuntimeError):
     """A classification call failed (API error, refusal, truncated or
     unparseable answer, time limit). classify() raises it only when every
-    sheet of a photo failed; otherwise the failed sheets' holds get "?"."""
+    hold is still untyped after the retry pass."""
 
 
 @dataclass
@@ -130,9 +135,9 @@ _async_client = None
 def get_async_client():
     global _async_client
     if _async_client is None:
-        #One retry, not the SDK's default two: a slow retry only delays the
-        #"?" the sheet would get anyway (SHEET_TIMEOUT_S).
-        _async_client = anthropic.AsyncAnthropic(max_retries=1)
+        #No SDK retries: classify()'s retry pass re-sends whatever failed,
+        #within its own time budget (an SDK retry would rarely fit).
+        _async_client = anthropic.AsyncAnthropic(max_retries=0)
     return _async_client
 
 
@@ -229,7 +234,7 @@ def _confidence(value) -> float | None:
 
 def parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]:
     """One sheet's answer -> {id: {type, type2, confidence}} for every id in
-    `ids`. Unknown types ("unsure" included) become None; ids the model
+    `ids`. Unknown types (e.g. "unsure", which the schema no longer allows; kept as a defensive path) become None; ids the model
     skipped get all None; ids not on the sheet are ignored; the first answer
     for a repeated id wins."""
     wanted = set(ids)
@@ -251,15 +256,16 @@ def parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]:
     return {i: found.get(i, dict(empty)) for i in ids}
 
 
-async def _classify_sheet(client, sheet: Sheet, deadline: float) -> tuple[dict[int, dict], int, int]:
-    """One sheet's call and answer. Any failure is raised as HoldTypeError.
-    `deadline` is the event-loop time by which the sheet must be done."""
+async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float) -> tuple[dict[int, dict], int, int]:
+    """One call for `ids` (some or all of the sheet's holds) and its answer.
+    Any failure is raised as HoldTypeError. `deadline` is the event-loop
+    time by which the call must be done."""
     try:
         async with _slots():
             left = deadline - asyncio.get_running_loop().time()
             if left < MIN_CALL_SECONDS:
                 raise HoldTypeError(f"hold type sheet got a call slot with only {max(left, 0):.1f} s left; not sent")
-            response = await _request(client, sheet, timeout=min(REQUEST_TIMEOUT_S, left))
+            response = await _request(client, sheet, ids, timeout=min(REQUEST_TIMEOUT_S, left))
         if response.stop_reason == "refusal":
             raise HoldTypeError("hold type call was refused")
         if response.stop_reason == "max_tokens":
@@ -270,19 +276,19 @@ async def _classify_sheet(client, sheet: Sheet, deadline: float) -> tuple[dict[i
         except (TypeError, ValueError) as e:
             raise HoldTypeError("hold type answer wasn't valid JSON") from e
         usage = response.usage
-        return parse_answer(answer, sheet.ids), int(usage.input_tokens or 0), int(usage.output_tokens or 0)
+        return parse_answer(answer, ids), int(usage.input_tokens or 0), int(usage.output_tokens or 0)
     except HoldTypeError:
         raise
     except Exception as e:
-        #Anything else (an API error, a response missing a field): this sheet
-        #fails and its holds get "?"; the photo's other sheets carry on.
+        #Anything else (an API error, a response missing a field): this
+        #sheet fails and goes to the retry pass; the other sheets carry on.
         raise HoldTypeError(f"hold type call failed: {type(e).__name__}: {e}") from e
 
 
-async def _request(client, sheet: Sheet, timeout: float):
+async def _request(client, sheet: Sheet, ids: list[int], timeout: float):
     return await client.messages.create(
         model=MODEL,
-        max_tokens=MAX_TOKENS_PER_HOLD * len(sheet.ids) + MAX_TOKENS_BASE,
+        max_tokens=MAX_TOKENS_PER_HOLD * len(ids) + MAX_TOKENS_BASE,
         system=SYSTEM_PROMPT,
         #Speed (spec AC 1): no thinking, low effort. Haiku 5.5 accepts
         #disabled thinking at effort high or below.
@@ -302,52 +308,93 @@ async def _request(client, sheet: Sheet, timeout: float):
                         "data": base64.standard_b64encode(sheet.jpeg).decode("ascii"),
                     },
                 },
-                {"type": "text", "text": f"Classify every hold on this sheet. Ids: {sheet.ids}"},
+                {"type": "text", "text": f"Classify these holds on this sheet. Ids: {ids}"},
             ],
         }],
         timeout=timeout,
     )
 
 
-async def _sheet_or_error(client, sheet: Sheet):
-    """A sheet's result, or the HoldTypeError it failed with (time limit included)."""
-    deadline = asyncio.get_running_loop().time() + SHEET_TIMEOUT_S
+async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float):
+    """A call's result, or the HoldTypeError it failed with (time limit included).
+    `budget_s` counts from now and includes waiting for a call slot."""
+    deadline = asyncio.get_running_loop().time() + budget_s
     try:
-        return await asyncio.wait_for(_classify_sheet(client, sheet, deadline), SHEET_TIMEOUT_S)
+        return await asyncio.wait_for(_classify_sheet(client, sheet, ids, deadline), budget_s)
     except HoldTypeError as e:
         return e
     except TimeoutError:
-        return HoldTypeError(f"hold type sheet took over {SHEET_TIMEOUT_S:g} s")
+        return HoldTypeError(f"hold type sheet took over {budget_s:g} s")
     except Exception as e:  #defensive: _classify_sheet wraps its own errors
         return HoldTypeError(f"hold type sheet failed: {type(e).__name__}: {e}")
 
 
-async def classify(image: Image.Image, detections: list[dict], client) -> dict:
-    """Classify every HOLD / VOLUME detection. A sheet that fails gives its
-    holds "?" and the rest keep their types; raises HoldTypeError only if
-    every sheet failed."""
+async def _run_pass(client, jobs: list[tuple[Sheet, list[int]]], budget_s: float, by_id: dict[int, dict]) -> tuple[int, int]:
+    """Send each (sheet, ids) in parallel and fill `by_id` with the types
+    that came back. Returns the tokens used (input, output)."""
+    results = await asyncio.gather(*(_sheet_or_error(client, sh, ids, budget_s) for sh, ids in jobs))
+    tokens_in = tokens_out = 0
+    for result in results:
+        if isinstance(result, HoldTypeError):
+            continue
+        parsed, t_in, t_out = result
+        #Only fill holds still untyped: a retry never overwrites a first-pass type.
+        by_id.update({i: v for i, v in parsed.items() if by_id.get(i, {}).get("type") is None})
+        tokens_in += t_in
+        tokens_out += t_out
+    return tokens_in, tokens_out
+
+
+def _untyped(sheet: Sheet, by_id: dict[int, dict]) -> list[int]:
+    return [i for i in sheet.ids if by_id.get(i, {}).get("type") is None]
+
+
+async def classify(image: Image.Image, detections: list[dict], client, budget_s: float | None = None) -> dict:
+    """Classify every HOLD / VOLUME detection: a first pass over every sheet,
+    then one retry pass for the sheets with holds still untyped (a failed or
+    late call, an id left out). Holds untyped after both get None; raises
+    HoldTypeError only if every hold is untyped.
+
+    `budget_s`, if given, bounds the whole call from now - building the sheets
+    included - so the result is ready before /analysis stops waiting: each
+    pass gets the smaller of its own limit and what's left, and the retry
+    pass is skipped when less than MIN_CALL_SECONDS is left."""
     started = time.perf_counter()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_s if budget_s is not None else None
+
+    def _budget(limit: float) -> float:
+        return limit if deadline is None else min(limit, deadline - loop.time())
+
     sheets = await asyncio.to_thread(build_sheets, image, detections)
     #The decoded photo (37-146 MB) isn't needed once the sheets exist; don't
     #hold it through the network calls. The caller drops its own reference.
     del image
-    results = await asyncio.gather(*(_sheet_or_error(client, sh) for sh in sheets))
-
-    errors = [r for r in results if isinstance(r, HoldTypeError)]
-    if sheets and len(errors) == len(sheets):
-        raise HoldTypeError(f"every hold type sheet failed: {errors[0]}") from errors[0]
 
     empty = {"type": None, "type2": None, "confidence": None}
-    by_id: dict[int, dict] = {}
+    by_id: dict[int, dict] = {i: dict(empty) for sh in sheets for i in sh.ids}
     input_tokens = output_tokens = 0
-    for sheet, result in zip(sheets, results):
-        if isinstance(result, HoldTypeError):
-            by_id.update({i: dict(empty) for i in sheet.ids})
-            continue
-        parsed, tokens_in, tokens_out = result
-        by_id.update(parsed)
-        input_tokens += tokens_in
-        output_tokens += tokens_out
+    first = _budget(SHEET_TIMEOUT_S)
+    if first > 0:
+        input_tokens, output_tokens = await _run_pass(client, [(sh, sh.ids) for sh in sheets], first, by_id)
+
+    retry = [(sh, ids) for sh in sheets if (ids := _untyped(sh, by_id))]
+    #Not worth starting a retry that couldn't finish within the budget.
+    if retry and _budget(RETRY_TIMEOUT_S) < MIN_CALL_SECONDS:
+        retry = []
+    if retry:
+        t_in, t_out = await _run_pass(client, retry, _budget(RETRY_TIMEOUT_S), by_id)
+        input_tokens += t_in
+        output_tokens += t_out
+
+    #Still untyped (e.g. a type not in the list, twice): no type2 or
+    #confidence either, so nothing hints at a type that wasn't given.
+    for i, v in by_id.items():
+        if v["type"] is None:
+            by_id[i] = dict(empty)
+    failed = [sh for sh in sheets if _untyped(sh, by_id)]
+    if by_id and all(v["type"] is None for v in by_id.values()):
+        raise HoldTypeError(f"every hold type sheet failed ({len(sheets)} sheets, retried {len(retry)})")
 
     types = [
         {"id": d["id"], **by_id[d["id"]], "source": "vlm"}
@@ -361,5 +408,6 @@ async def classify(image: Image.Image, detections: list[dict], client) -> dict:
         "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
         "cost_usd": input_tokens * INPUT_USD_PER_TOKEN + output_tokens * OUTPUT_USD_PER_TOKEN,
         "seconds": round(time.perf_counter() - started, 3),
-        "failed_sheets": len(errors),
+        "retried_sheets": len(retry),
+        "failed_sheets": len(failed),
     }

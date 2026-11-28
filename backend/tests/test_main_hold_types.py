@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import re
 from contextlib import ExitStack
 import subprocess
 import sys
@@ -404,6 +405,84 @@ async def test_job_writes_classify_result_and_keeps_the_pending_ttl(mock_redis_c
     await _assert_kept_seeded_ttl(mock_redis_client, key)
 
 
+# --- the job's overall budget (spec, "Overall budget", human 2026-11-29) ------------
+
+
+def test_job_budget_is_one_second_under_the_analysis_wait():
+    assert api_main.HOLD_TYPES_JOB_BUDGET_SECONDS == api_main.HOLD_TYPES_MAX_WAIT_SECONDS - 1 == 17
+
+
+def _budget_passed(classify_mock):
+    # budget_s=..., by keyword or as the fourth positional argument.
+    args, kwargs = classify_mock.call_args
+    if "budget_s" in kwargs:
+        return kwargs["budget_s"]
+    assert len(args) >= 4, f"classify wasn't given a budget: {classify_mock.call_args}"
+    return args[3]
+
+
+async def test_job_passes_the_job_budget_to_classify(mock_redis_client, fake_client, sample_detections):
+    detection_id = "b1" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=_done(SAMPLE_TYPES))) as classify:
+        await api_main.run_hold_type_job(detection_id, Image.new("RGB", (64, 48)), sample_detections)
+
+    classify.assert_awaited_once()
+    assert _budget_passed(classify) == api_main.HOLD_TYPES_JOB_BUDGET_SECONDS == 17
+
+
+async def test_job_reads_the_budget_constant_when_it_runs(mock_redis_client, fake_client, sample_detections):
+    detection_id = "b2" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+
+    with patch("api.main.HOLD_TYPES_JOB_BUDGET_SECONDS", 12.5), \
+            patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=_done(SAMPLE_TYPES))) as classify:
+        await api_main.run_hold_type_job(detection_id, Image.new("RGB", (64, 48)), sample_detections)
+
+    assert _budget_passed(classify) == 12.5
+
+
+async def test_job_log_line_includes_retried_sheets(mock_redis_client, fake_client, sample_detections, caplog):
+    detection_id = "b3" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+    result = {**_done(SAMPLE_TYPES), "retried_sheets": 7, "failed_sheets": 0}
+    caplog.set_level(logging.DEBUG)
+
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=result)):
+        await api_main.run_hold_type_job(detection_id, Image.new("RGB", (64, 48)), sample_detections)
+
+    messages = [r.getMessage() for r in caplog.records]
+    # The spec doesn't fix the wording: the retried-sheet count (7) must be in
+    # the job's log line, next to "retried".
+    assert any(re.search(r"retried\w*\W{0,3}7\b|\b7\W{0,3}retried", m) for m in messages), messages
+
+
+async def test_job_with_a_hanging_model_records_failed_within_its_budget(mock_redis_client, sample_detections):
+    # Real run_hold_type_job and classify; the fake model never answers. With
+    # the budget patched to 1 s, the job ends and records failed in about 1 s,
+    # not after SHEET_TIMEOUT_S + RETRY_TIMEOUT_S.
+    detection_id = "b4" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+
+    class Messages:
+        async def create(self, *args, **kwargs):
+            await asyncio.Event().wait()
+
+    fake = SimpleNamespace(messages=Messages())
+    start = time.perf_counter()
+    with patch("api.main.HOLD_TYPES_JOB_BUDGET_SECONDS", 1.0), \
+            patch("wall_analysis.hold_type.get_async_client", return_value=fake):
+        await asyncio.wait_for(
+            api_main.run_hold_type_job(detection_id, Image.new("RGB", (640, 480)), sample_detections), timeout=20
+        )
+    elapsed = time.perf_counter() - start
+
+    stored = json.loads(await mock_redis_client.get(f"hold_types:{detection_id}"))
+    assert stored["status"] == "failed", stored
+    assert elapsed < 1.0 + 1.5, elapsed
+
+
 @pytest.mark.parametrize(
     "error",
     [hold_type.HoldTypeError("model refused") if hasattr(hold_type, "HoldTypeError") else RuntimeError("model refused"),
@@ -588,25 +667,34 @@ async def test_failed_classification_leaves_detect_and_analysis_working(
     assert route["holds"] == detection.select_holds(sample_detections, [3, 0, 2])
 
 
+def _fake_response(answer, input_tokens=1400, output_tokens=90):
+    return SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=json.dumps(answer))],
+        stop_reason="end_turn",
+        stop_details=None,
+        usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens, cache_creation_input_tokens=0, cache_read_input_tokens=0),
+    )
+
+
 async def test_slice_1_end_to_end_with_a_fake_model(client, enabled, mock_run_detection, no_bolts, mock_redis_client, mock_celery_task, sample_detections):
     # Real run_hold_type_job and classify; only the Anthropic client is fake.
-    answer = {"holds": [
+    # The first answer leaves hold 3 untyped ("unsure", as an older model
+    # might); the retry pass types it, so every hold ends up with a type.
+    first = {"holds": [
         {"id": 0, "type": "jug", "type2": "none", "confidence": 0.9},
         {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8},
         {"id": 2, "type": "volume", "type2": "none", "confidence": 0.7},
         {"id": 3, "type": "unsure", "type2": "none", "confidence": 0.2},
     ]}
+    retry = {"holds": [{"id": 3, "type": "crimp", "type2": "none", "confidence": 0.4}]}
     calls = []
 
     class Messages:
         async def create(self, *args, **kwargs):
             calls.append(kwargs)
-            return SimpleNamespace(
-                content=[SimpleNamespace(type="text", text=json.dumps(answer))],
-                stop_reason="end_turn",
-                stop_details=None,
-                usage=SimpleNamespace(input_tokens=1400, output_tokens=90, cache_creation_input_tokens=0, cache_read_input_tokens=0),
-            )
+            if len(calls) == 1:
+                return _fake_response(first, 1400, 90)
+            return _fake_response(retry, 1300, 30)
 
     fake = SimpleNamespace(messages=Messages())
     with patch("wall_analysis.hold_type.get_async_client", return_value=fake):
@@ -614,20 +702,26 @@ async def test_slice_1_end_to_end_with_a_fake_model(client, enabled, mock_run_de
         stored = await _wait_until_not_pending(mock_redis_client, f"hold_types:{detection_id}")
 
     assert stored["status"] == "done", stored
-    assert len(calls) == 1
+    assert len(calls) == 2  # one sheet, retried once for hold 3
     assert stored["types"] == [
         {"id": 0, "type": "jug", "type2": None, "confidence": 0.9, "source": "vlm"},
         {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "source": "vlm"},
         {"id": 2, "type": "volume", "type2": None, "confidence": 0.7, "source": "vlm"},
-        {"id": 3, "type": None, "type2": None, "confidence": 0.2, "source": "vlm"},
+        {"id": 3, "type": "crimp", "type2": None, "confidence": 0.4, "source": "vlm"},
     ]
-    assert stored["usage"] == {"input_tokens": 1400, "output_tokens": 90}
+    assert stored["retried_sheets"] == 1
+    assert stored["failed_sheets"] == 0
+    assert stored["usage"] == {"input_tokens": 2700, "output_tokens": 120}
 
     response = await _post_analysis(client, "key-e2e", detection_id, [3, 0, 1])
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     base = detection.select_holds(sample_detections, [3, 0, 1])
-    assert route["holds"] == [base[0], {**base[1], "type": "jug"}, {**base[2], "type": "sloper", "type2": "pinch"}]
+    assert route["holds"] == [
+        {**base[0], "type": "crimp", "type_confidence": 0.4},
+        {**base[1], "type": "jug", "type_confidence": 0.9},
+        {**base[2], "type": "sloper", "type2": "pinch", "type_confidence": 0.8},
+    ]
 
 
 # --- GET /hold-types/{detection_id} ------------------------------------------------
@@ -762,10 +856,10 @@ async def test_analysis_attaches_type_and_type2_to_picked_holds_when_done(
     [route] = mock_celery_task.call_args.args
     base = detection.select_holds(sample_detections, selected)
     assert route["holds"] == [
-        base[0],                                              # id 3: type None, so no type (and type2 ignored)
-        {**base[1], "type": "jug"},                           # id 0: type2 None is left out
-        {**base[2], "type": "volume"},                        # id 2
-        {**base[3], "type": "sloper", "type2": "pinch"},      # id 1
+        base[0],                                                                     # id 3: type None, so nothing
+        {**base[1], "type": "jug", "type_confidence": 0.92},                         # id 0: type2 None is left out
+        {**base[2], "type": "volume", "type_confidence": 0.7},                       # id 2
+        {**base[3], "type": "sloper", "type2": "pinch", "type_confidence": 0.81},    # id 1
     ]
     json.dumps(route)
 
@@ -779,7 +873,43 @@ async def test_analysis_matches_types_by_id_not_position(client, enabled, cached
 
     [route] = mock_celery_task.call_args.args
     base = detection.select_holds(sample_detections, [1, 2, 0])
-    assert route["holds"] == [base[0], {**base[1], "type": "volume"}, {**base[2], "type": "jug"}]
+    assert route["holds"] == [base[0], {**base[1], "type": "volume", "type_confidence": 0.7}, {**base[2], "type": "jug", "type_confidence": 0.92}]
+
+
+@pytest.mark.parametrize(
+    "confidence, expected",
+    [(0.3, 0.3), (0, 0), (0.0, 0.0), (1, 1), (0.49, 0.49), (None, "<absent>"), ("high", "<absent>"), ([0.5], "<absent>")],
+    ids=["0.3", "int-0", "float-0", "int-1", "0.49", "None", "string", "list"],
+)
+async def test_analysis_attaches_type_confidence_only_when_it_is_a_number(
+    client, enabled, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections, confidence, expected
+):
+    # Spec (2026-11-28): "type_confidence" goes with a non-None type when it's a number.
+    types = [{"id": 0, "type": "pinch", "type2": None, "confidence": confidence, "source": "vlm"}]
+    await _seed_types(mock_redis_client, cached_detection_id, _done(types))
+
+    response = await _post_analysis(client, f"key-conf-{abs(hash(repr(confidence)))}", cached_detection_id, [0, 1, 2])
+
+    assert response.status_code == 202
+    [route] = mock_celery_task.call_args.args
+    base = detection.select_holds(sample_detections, [0, 1, 2])
+    want = {**base[0], "type": "pinch"}
+    if expected != "<absent>":
+        want["type_confidence"] = expected
+    assert route["holds"] == [want, base[1], base[2]]
+
+
+async def test_analysis_no_type_confidence_without_a_type(
+    client, enabled, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections
+):
+    types = [{"id": 0, "type": None, "type2": None, "confidence": 0.4, "source": "vlm"}]
+    await _seed_types(mock_redis_client, cached_detection_id, _done(types))
+
+    response = await _post_analysis(client, "key-conf-no-type", cached_detection_id, [0, 1, 2])
+
+    assert response.status_code == 202
+    [route] = mock_celery_task.call_args.args
+    assert route["holds"] == detection.select_holds(sample_detections, [0, 1, 2])
 
 
 @pytest.mark.parametrize(
@@ -888,7 +1018,7 @@ async def test_analysis_when_only_the_hold_types_read_fails_holds_are_unchanged(
 
 def test_wait_constants():
     assert api_main.HOLD_TYPES_POLL_SECONDS == 0.25
-    assert api_main.HOLD_TYPES_MAX_WAIT_SECONDS == 30
+    assert api_main.HOLD_TYPES_MAX_WAIT_SECONDS == 18  # "Slice 1 follow-ups": it was 30
 
 
 @pytest.fixture
@@ -924,7 +1054,12 @@ WAIT_SELECTED = [3, 0, 2, 1]
 
 def _typed_holds(sample_detections):
     base = detection.select_holds(sample_detections, WAIT_SELECTED)
-    return [base[0], {**base[1], "type": "jug"}, {**base[2], "type": "volume"}, {**base[3], "type": "sloper", "type2": "pinch"}]
+    return [
+        base[0],
+        {**base[1], "type": "jug", "type_confidence": 0.92},
+        {**base[2], "type": "volume", "type_confidence": 0.7},
+        {**base[3], "type": "sloper", "type2": "pinch", "type_confidence": 0.81},
+    ]
 
 
 async def test_analysis_waits_for_pending_types_that_become_done(
@@ -984,15 +1119,16 @@ async def test_analysis_wait_gives_up_at_started_at_plus_max_wait(
 async def test_analysis_wait_limit_counts_from_started_at_not_from_the_request(
     client, enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections
 ):
-    # Started 0.6 s ago with a 1 s limit: about 0.4 s of waiting is left, not 1 s.
-    # A done flip at 0.9 s would only be seen by a wait counted from the request.
-    fast_wait(max_wait=1.0)
+    # Started 1.5 s ago with a 2 s limit: about 0.5 s of waiting is left, not 2 s.
+    # A done flip at 1.5 s would only be seen by a wait counted from the request
+    # (1 s of headroom for a busy machine).
+    fast_wait(max_wait=2.0)
     key = f"hold_types:{cached_detection_id}"
-    await _seed_pending_at(mock_redis_client, cached_detection_id, time.time() - 0.6)
-    flip = _later(0.9, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
+    await _seed_pending_at(mock_redis_client, cached_detection_id, time.time() - 1.5)
+    flip = _later(1.5, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
 
     response, elapsed = await _timed_analysis(client, "key-wait-partial", cached_detection_id, WAIT_SELECTED)
-    await flip
+    flip.cancel()
 
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
@@ -1003,18 +1139,20 @@ async def test_analysis_wait_limit_counts_from_started_at_not_from_the_request(
 async def test_analysis_no_wait_when_started_at_is_already_past_the_limit(
     client, enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections
 ):
-    fast_wait(max_wait=0.5)
+    # started_at + 3 s passed 7 s ago (not yet stale). A wait with only the
+    # local 3 s cap would see the done flip at 1.5 s.
+    fast_wait(max_wait=3.0)
     key = f"hold_types:{cached_detection_id}"
-    await _seed_pending_at(mock_redis_client, cached_detection_id, time.time() - 2.0)
-    flip = _later(0.3, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
+    await _seed_pending_at(mock_redis_client, cached_detection_id, time.time() - 10.0)
+    flip = _later(1.5, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
 
     response, elapsed = await _timed_analysis(client, "key-wait-old", cached_detection_id, WAIT_SELECTED)
-    await flip
+    flip.cancel()
 
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     assert route["holds"] == detection.select_holds(sample_detections, WAIT_SELECTED)
-    assert elapsed < 2.0, elapsed  # no types above: it didn't see the 0.3 s flip
+    assert elapsed < 1.5, elapsed  # no types above: it didn't see the 1.5 s flip
 
 
 async def test_analysis_no_wait_for_pending_without_started_at(
@@ -1023,15 +1161,15 @@ async def test_analysis_no_wait_for_pending_without_started_at(
     fast_wait(max_wait=5.0)
     key = f"hold_types:{cached_detection_id}"
     await _seed_pending_at(mock_redis_client, cached_detection_id, None)
-    flip = _later(0.3, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
+    flip = _later(1.5, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
 
     response, elapsed = await _timed_analysis(client, "key-wait-no-started-at", cached_detection_id, WAIT_SELECTED)
-    await flip
+    flip.cancel()
 
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     assert route["holds"] == detection.select_holds(sample_detections, WAIT_SELECTED)
-    assert elapsed < 4.5, elapsed  # no types above: it didn't see the 0.3 s flip
+    assert elapsed < 1.5, elapsed  # no types above: it didn't see the 1.5 s flip
 
 
 async def test_analysis_no_wait_with_the_flag_off(
@@ -1041,15 +1179,15 @@ async def test_analysis_no_wait_with_the_flag_off(
     fast_wait(max_wait=5.0)
     key = f"hold_types:{cached_detection_id}"
     await _seed_pending_at(mock_redis_client, cached_detection_id, time.time())
-    flip = _later(0.3, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
+    flip = _later(1.5, lambda: mock_redis_client.set(key, json.dumps(_done(SAMPLE_TYPES)), keepttl=True))
 
     response, elapsed = await _timed_analysis(client, "key-wait-flag-off", cached_detection_id, WAIT_SELECTED)
-    await flip
+    flip.cancel()
 
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     assert route["holds"] == detection.select_holds(sample_detections, WAIT_SELECTED)
-    assert elapsed < 4.5, elapsed  # no types above: it didn't see the 0.3 s flip
+    assert elapsed < 1.5, elapsed  # no types above: it didn't see the 1.5 s flip
 
 
 async def test_analysis_redis_error_while_waiting_ends_the_wait_with_no_types(
@@ -1142,18 +1280,20 @@ async def test_analysis_logs_the_hold_types_status_it_ended_with(
     response = await _post_analysis(client, f"key-log-{final}", cached_detection_id, WAIT_SELECTED)
 
     assert response.status_code == 202
-    messages = [r.getMessage() for r in caplog.records]
-    assert any(final in m and "hold" in m.lower() for m in messages), messages
+    found, messages = _hold_type_logs(caplog, final)
+    assert found, messages
+    assert any(re.search(r"\d", m) for m in found), found  # how long it waited
 
 
 # --- time limits, cancellation and shutdown (spec, 2026-11-28) ----------------------
 
 
 def test_time_limits_stay_in_order():
+    # Spec: otherwise the race or a stuck "pending" comes back.
+    assert hold_type.MIN_CALL_SECONDS < hold_type.RETRY_TIMEOUT_S
+    assert hold_type.REQUEST_TIMEOUT_S <= hold_type.SHEET_TIMEOUT_S
     assert (
-        hold_type.MIN_CALL_SECONDS
-        < hold_type.REQUEST_TIMEOUT_S
-        <= hold_type.SHEET_TIMEOUT_S
+        hold_type.SHEET_TIMEOUT_S + hold_type.RETRY_TIMEOUT_S
         < api_main.HOLD_TYPES_MAX_WAIT_SECONDS
         < api_main.HOLD_TYPES_STALE_SECONDS
     )
@@ -1185,7 +1325,8 @@ async def test_lifespan_shutdown_cancels_a_running_job_and_records_failed(
         timings["shutdown_s"] = time.perf_counter() - timings["shutdown_started"]
         return detection_id
 
-    with patch("wall_analysis.hold_type.classify", new=AsyncMock(side_effect=hang)):
+    # Third review, item 2: the lifespan must not load the real YOLO model here.
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(side_effect=hang)), patch("api.main._warm_model"):
         detection_id = await asyncio.wait_for(run(), timeout=15)
 
     key = f"hold_types:{detection_id}"
@@ -1197,28 +1338,50 @@ async def test_lifespan_shutdown_cancels_a_running_job_and_records_failed(
 # --- /analysis: more waiting cases (spec, 2026-11-28) -----------------------------------
 
 
-@pytest.mark.parametrize(
-    "raw_record",
-    [
-        lambda: json.dumps({"status": "pending", "started_at": time.time() + 1000}),
-        lambda: json.dumps({"status": "pending", "started_at": time.time() + 20}),
-        lambda: '{"status": "pending", "started_at": NaN}',
-        lambda: '{"status": "pending", "started_at": Infinity}',
-    ],
-    ids=["far-future", "near-future", "NaN", "Infinity"],
-)
+@pytest.mark.parametrize("ahead_s", [20, 50], ids=["20s-ahead", "50s-ahead"])
 async def test_analysis_wait_ends_at_the_local_cap_whatever_started_at_says(
-    client, enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections, raw_record
+    client, enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections, ahead_s
 ):
+    # started_at a little in the future (not stale, so GET says pending):
+    # started_at + max_wait is far off, so only the local cap ends the wait.
     fast_wait(max_wait=0.5)
-    await mock_redis_client.set(f"hold_types:{cached_detection_id}", raw_record(), ex=DETECTIONS_TTL_SECONDS)
+    record = json.dumps({"status": "pending", "started_at": time.time() + ahead_s})
+    await mock_redis_client.set(f"hold_types:{cached_detection_id}", record, ex=DETECTIONS_TTL_SECONDS)
 
     response, elapsed = await _timed_analysis(client, "key-wait-local-cap", cached_detection_id, WAIT_SELECTED)
 
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     assert route["holds"] == detection.select_holds(sample_detections, WAIT_SELECTED)
-    assert elapsed < 3.0, elapsed  # the 0.5 s local cap, not started_at
+    assert 0.35 <= elapsed < 3.0, elapsed  # the 0.5 s local cap, not started_at
+
+
+@pytest.mark.parametrize(
+    "raw_record",
+    [
+        lambda: json.dumps({"status": "pending", "started_at": time.time() + 1000}),
+        lambda: json.dumps({"status": "pending", "started_at": time.time() + api_main.HOLD_TYPES_STALE_SECONDS + 30}),
+        lambda: json.dumps({"status": "pending", "started_at": time.time() - api_main.HOLD_TYPES_STALE_SECONDS - 30}),
+        lambda: '{"status": "pending", "started_at": NaN}',
+        lambda: '{"status": "pending", "started_at": Infinity}',
+        lambda: '{"status": "pending", "started_at": -Infinity}',
+    ],
+    ids=["far-future", "future-past-stale", "past-stale", "NaN", "Infinity", "-Infinity"],
+)
+async def test_analysis_wait_stops_at_once_for_a_record_get_reports_stale(
+    client, enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, sample_detections, raw_record
+):
+    # Spec (follow-ups): the wait stops as soon as GET would report the record
+    # as stale, not at the (patched, 5 s) local cap.
+    fast_wait(max_wait=5.0)
+    await mock_redis_client.set(f"hold_types:{cached_detection_id}", raw_record(), ex=DETECTIONS_TTL_SECONDS)
+
+    response, elapsed = await _timed_analysis(client, "key-wait-stale", cached_detection_id, WAIT_SELECTED)
+
+    assert response.status_code == 202
+    [route] = mock_celery_task.call_args.args
+    assert route["holds"] == detection.select_holds(sample_detections, WAIT_SELECTED)
+    assert elapsed < 2.5, elapsed  # well before the 5 s cap
 
 
 async def _raw_analysis_with_disconnect(detection_id, idempotency_key, selected, disconnect_after):
@@ -1267,10 +1430,11 @@ async def _raw_analysis_with_disconnect(detection_id, idempotency_key, selected,
 
 
 async def test_analysis_client_disconnect_mid_wait_starts_no_task_and_returns_499(
-    enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task
+    enabled, fast_wait, cached_detection_id, mock_redis_client, mock_celery_task, caplog
 ):
     fast_wait(max_wait=5.0)
     await _seed_pending_at(mock_redis_client, cached_detection_id, time.time())
+    caplog.set_level(logging.DEBUG)
 
     start = time.perf_counter()
     sent = await _raw_analysis_with_disconnect(cached_detection_id, "key-gone", WAIT_SELECTED, disconnect_after=0.2)
@@ -1282,6 +1446,11 @@ async def test_analysis_client_disconnect_mid_wait_starts_no_task_and_returns_49
     mock_celery_task.assert_not_called()
     assert await mock_redis_client.keys("idempotency:*") == []
     assert 0.15 <= elapsed < 4.5, elapsed  # noticed during the wait, not at its 5 s end
+    # Spec (follow-ups): logged as "disconnected", not "pending", with how long it waited.
+    found, messages = _hold_type_logs(caplog, "disconnected")
+    assert found, messages
+    assert not _hold_type_logs(caplog, "pending")[0], messages
+    assert any(re.search(r"\d", m) for m in found), found
 
 
 @pytest.mark.parametrize("types", [None, "jug", 42, {"0": {"type": "jug"}}], ids=["null", "string", "number", "object"])
@@ -1319,7 +1488,12 @@ async def test_analysis_done_with_bad_entries_attaches_only_the_good_ones(
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     base = detection.select_holds(sample_detections, WAIT_SELECTED)  # ids 3, 0, 2, 1
-    assert route["holds"] == [base[0], {**base[1], "type": "jug"}, base[2], {**base[3], "type": "sloper", "type2": "pinch"}]
+    assert route["holds"] == [
+        base[0],
+        {**base[1], "type": "jug", "type_confidence": 0.9},
+        base[2],
+        {**base[3], "type": "sloper", "type2": "pinch", "type_confidence": 0.8},
+    ]
 
 
 def _hold_type_logs(caplog, word):
@@ -1339,6 +1513,8 @@ async def test_analysis_log_says_pending_when_the_wait_ran_out(
     assert response.status_code == 202
     found, messages = _hold_type_logs(caplog, "pending")
     assert found, messages
+    # ...and how long it waited (the detection id and key here have no digits).
+    assert any(re.search(r"\d", m) for m in found), found
 
 
 async def test_analysis_log_says_missing_when_there_is_no_key(client, enabled, cached_detection_id, mock_redis_client, caplog):
@@ -1396,18 +1572,13 @@ async def test_analysis_right_after_detect_waits_for_the_running_job(
         {"id": 0, "type": "jug", "type2": "none", "confidence": 0.9},
         {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8},
         {"id": 2, "type": "volume", "type2": "none", "confidence": 0.7},
-        {"id": 3, "type": "unsure", "type2": "none", "confidence": 0.2},
+        {"id": 3, "type": "crimp", "type2": "none", "confidence": 0.2},
     ]}
 
     class SlowMessages:
         async def create(self, *args, **kwargs):
             await asyncio.sleep(0.3)
-            return SimpleNamespace(
-                content=[SimpleNamespace(type="text", text=json.dumps(answer))],
-                stop_reason="end_turn",
-                stop_details=None,
-                usage=SimpleNamespace(input_tokens=1400, output_tokens=90, cache_creation_input_tokens=0, cache_read_input_tokens=0),
-            )
+            return _fake_response(answer)
 
     with patch("wall_analysis.hold_type.get_async_client", return_value=SimpleNamespace(messages=SlowMessages())):
         detection_id = (await _post_detect(client, _jpeg((800, 600)))).json()["detection_id"]
@@ -1416,7 +1587,11 @@ async def test_analysis_right_after_detect_waits_for_the_running_job(
     assert response.status_code == 202
     [route] = mock_celery_task.call_args.args
     base = detection.select_holds(sample_detections, [3, 0, 1])
-    assert route["holds"] == [base[0], {**base[1], "type": "jug"}, {**base[2], "type": "sloper", "type2": "pinch"}]
+    assert route["holds"] == [
+        {**base[0], "type": "crimp", "type_confidence": 0.2},
+        {**base[1], "type": "jug", "type_confidence": 0.9},
+        {**base[2], "type": "sloper", "type2": "pinch", "type_confidence": 0.8},
+    ]
 
 
 # --- GET /hold-types: bad started_at (spec, 2026-11-28) ---------------------------------

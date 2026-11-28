@@ -87,18 +87,23 @@ HOLD_TYPES_ENABLED = os.environ.get("HOLD_TYPES_ENABLED", "1").strip().lower() n
 #ones, so an unreferenced task can be garbage-collected mid-run.
 _hold_type_tasks: set[asyncio.Task] = set()
 
-#A job is bounded at about hold_type.SHEET_TIMEOUT_S (20 s) plus building the
-#sheets, so a record still "pending" well after that means the job died (an
+#A job is bounded at about hold_type.SHEET_TIMEOUT_S + RETRY_TIMEOUT_S
+#(10 + 6 s) plus building the sheets, so a record still "pending" well after that means the job died (an
 #API restart, a Redis blip on its final write). GET reports it as failed so
 #the app stops waiting instead of polling a dead job for the full hour.
 HOLD_TYPES_STALE_SECONDS = 60
 
 #/analysis waits for a pending job before starting coaching, so coaching
-#always gets the types the app shows. The job is bounded at about 22 s
-#(hold_type.SHEET_TIMEOUT_S + building the sheets); past this, coaching goes
-#ahead without types. Usually no wait at all: picking holds takes longer
+#always gets the types the app shows. The job is bounded at about 17 s
+#(hold_type.SHEET_TIMEOUT_S + RETRY_TIMEOUT_S + building the sheets); past
+#this, coaching goes ahead without types. Usually no wait at all: picking holds takes longer
 #than classifying them (p90 ~4 s).
-HOLD_TYPES_MAX_WAIT_SECONDS = 30
+HOLD_TYPES_MAX_WAIT_SECONDS = 18
+#The job's whole budget (building the sheets included), counted from when it
+#starts - right after /detect writes started_at. One second less than the
+#wait, for the poll interval and the final Redis write, so a big photo's
+#types still land before /analysis gives up.
+HOLD_TYPES_JOB_BUDGET_SECONDS = HOLD_TYPES_MAX_WAIT_SECONDS - 1
 HOLD_TYPES_POLL_SECONDS = 0.25
 
 #A cancelled job (API shutdown) tries to record "failed" for this long, and
@@ -262,12 +267,14 @@ async def run_hold_type_job(detection_id: str, image: Image.Image, detections: l
     photo = [image]
     del image
     try:
-        result = await hold_type.classify(photo.pop(), detections, hold_type.get_async_client())
+        result = await hold_type.classify(
+            photo.pop(), detections, hold_type.get_async_client(), budget_s=HOLD_TYPES_JOB_BUDGET_SECONDS,
+        )
         logger.info(
-            "hold types: %s, %d holds, %d in / %d out tokens, $%.5f, %.2fs, %d failed sheets",
+            "hold types: %s, %d holds, %d in / %d out tokens, $%.5f, %.2fs, %d retried / %d failed sheets",
             detection_id, len(result["types"]), result["usage"]["input_tokens"],
             result["usage"]["output_tokens"], result["cost_usd"], result["seconds"],
-            result.get("failed_sheets", 0),
+            result.get("retried_sheets", 0), result.get("failed_sheets", 0),
         )
     except asyncio.CancelledError:
         logger.warning("hold types: %s cancelled", detection_id)
@@ -505,6 +512,10 @@ async def _read_hold_types(detection_id: str, request: Request) -> tuple[dict | 
         #No started_at: an older record with no way to bound the wait.
         if isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or not math.isfinite(started_at):
             return record, "ok"
+        #A record GET already reports as failed (job died, or a start time
+        #far in the future) isn't worth waiting for.
+        if _stale_pending(record):
+            return record, "ok"
         if time.time() >= started_at + HOLD_TYPES_MAX_WAIT_SECONDS or time.monotonic() >= local_deadline:
             return record, "ok"
         if await request.is_disconnected():
@@ -519,7 +530,10 @@ async def _attach_hold_types(detection_id: str, holds: list[dict], request: Requ
         return True
     waited = time.perf_counter()
     record, outcome = await _read_hold_types(detection_id, request)
-    record_status = record.get("status") if record is not None else outcome
+    if outcome == "disconnected" or record is None:
+        record_status = outcome
+    else:
+        record_status = record.get("status")
     attached = 0
     if record is not None and record_status == "done":
         types = record.get("types")
@@ -535,6 +549,9 @@ async def _attach_hold_types(detection_id: str, holds: list[dict], request: Requ
             hold["type"] = found["type"]
             if found.get("type2") is not None:
                 hold["type2"] = found["type2"]
+            confidence = found.get("confidence")
+            if isinstance(confidence, (int, float)) and not isinstance(confidence, bool) and math.isfinite(confidence):
+                hold["type_confidence"] = confidence
             attached += 1
     logger.info(
         "analysis: hold types %s after %.2fs wait, %d of %d picked holds typed",
