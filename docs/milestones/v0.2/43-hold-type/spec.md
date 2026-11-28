@@ -89,7 +89,9 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
   - the retry pass gets the smaller of `RETRY_TIMEOUT_S` and what's left, and is skipped (its holds stay untyped, no calls) when that's under `MIN_CALL_SECONDS`
   - `budget_s=None` behaves as before.
   
-  `run_hold_type_job` passes `budget_s=api.main.HOLD_TYPES_JOB_BUDGET_SECONDS` (`HOLD_TYPES_MAX_WAIT_SECONDS − 1` = 17), so a big photo's types land before `/analysis` stops waiting. Its log line includes `retried_sheets`.
+  `run_hold_type_job(detection_id, image, detections, started_at=None)` passes `budget_s` = `api.main.HOLD_TYPES_JOB_BUDGET_SECONDS` (`HOLD_TYPES_MAX_WAIT_SECONDS − 1` = 17) **less the time since `started_at`** (the same unix time `/detect` writes in the pending record and passes to the job), clamped to 0…17 s, so a big photo's types land before `/analysis` stops waiting. Without `started_at` it passes the full 17 s. Its log line includes `retried_sheets`. (Final review, human 2026-11-29: the Redis write, task scheduling and the first client build come out of the budget too.)
+  
+  `accuracy_checks/eval_hold_type.py` uses the same budget by default (`DEFAULT_BUDGET_S` = 17, equal to `HOLD_TYPES_JOB_BUDGET_SECONDS`; `--budget 0` = none).
 
   The result also has:
   - `"retried_sheets"`: the number of sheets sent in the retry pass
@@ -230,7 +232,8 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - AC 3 is measured over all holds (agent's choice, delegated by the human), with accuracy by confidence band reported in slice 2.
   - **Review of the follow-ups** (human, 2026-11-29):
     - Fixed: an overall budget for the job (17 s, building the sheets included), because a 48 MP photo can take 2–9 s just to build its sheets.
-    - Fixed: "Other" no longer says "or unclear", so it can't be used as a hidden "unsure".
+    - Fixed: "Other" no longer says "or unclear", so it can't be used as a hidden "unsure". After the final review (human, 2026-11-29), its definition is descriptive only: "Anything that isn't one of the types above (e.g. a feature with no clear grip type)." The rule "use other only for a hold that really isn't another type, not one that's hard to tell" is in the classifier's `SYSTEM_PROMPT` only, because the definitions also go to coaching and to the labellers.
+    - Fixed after the final review (human, 2026-11-29): the job's budget counts from `/detect`'s `started_at`; the eval uses the same 17 s budget by default; stale comments; the retry budget is worked out once. Concern 3 (its own message when building the sheets uses up the budget) is for slice 2.
     - Not chosen for now: a pause before retrying 429/529 errors, and not retrying errors that can't succeed; logging each sheet's failure reason; not retrying refusals.
 - **Research and options considered** (2026-11-28; the human asked what a top professional would do):
   - **How specialists do it:**

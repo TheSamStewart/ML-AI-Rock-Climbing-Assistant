@@ -38,6 +38,10 @@ from wall_analysis import hold_type
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURES = ROOT / "backend" / "field_captures"
+#The API job's budget (api.main.HOLD_TYPES_JOB_BUDGET_SECONDS; not imported,
+#to keep Redis/Celery/YOLO out of this script), so slow-to-build photos are
+#cut off here as they would be in production.
+DEFAULT_BUDGET_S = 17.0
 #Rough exchange rate, only for printing pence next to the USD figure.
 GBP_PER_USD = 0.79
 
@@ -79,7 +83,7 @@ def _save_sheets(image: Image.Image, detections: list[dict], dest: Path) -> None
         (dest / f"sheet_{k}.jpg").write_bytes(sheet.jpeg)
 
 
-async def _one(folder: Path, out: Path, client) -> dict | None:
+async def _one(folder: Path, out: Path, client, budget_s: float | None) -> dict | None:
     #Decoding (37-146 MB) and the sheets run in threads, as in the API, so a
     #burst doesn't stall the other photos' calls on the event loop.
     image, detections = await asyncio.to_thread(load, folder)
@@ -90,7 +94,7 @@ async def _one(folder: Path, out: Path, client) -> dict | None:
     photo = [image]
     del image
     try:
-        result = await hold_type.classify(photo.pop(), detections, client)
+        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget_s)
     except hold_type.HoldTypeError as e:
         print(f"{folder.name}: FAILED - {e}")
         return None
@@ -118,12 +122,12 @@ async def _one(folder: Path, out: Path, client) -> dict | None:
     return r
 
 
-async def run(folders: list[Path], out: Path, parallel: int = 1) -> None:
+async def run(folders: list[Path], out: Path, parallel: int = 1, budget_s: float | None = DEFAULT_BUDGET_S) -> None:
     client = hold_type.get_async_client()
     rows = []
     for start in range(0, len(folders), max(1, parallel)):
         batch = folders[start:start + max(1, parallel)]
-        results = await asyncio.gather(*(_one(f, out, client) for f in batch), return_exceptions=True)
+        results = await asyncio.gather(*(_one(f, out, client, budget_s) for f in batch), return_exceptions=True)
         for folder, r in zip(batch, results):
             if isinstance(r, BaseException):
                 #One unreadable capture doesn't abort the batch.
@@ -158,6 +162,8 @@ def main() -> None:
     parser.add_argument("only", nargs="*", help="only capture folders whose name contains one of these")
     parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "eval_hold_type")
     parser.add_argument("--parallel", type=int, default=1, help="photos classified at once (default 1)")
+    parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_S,
+                        help=f"seconds per photo, building the sheets included, as the API job (default {DEFAULT_BUDGET_S:g}; 0 = none)")
     args = parser.parse_args()
     folders = sorted(
         f for f in CAPTURES.iterdir()
@@ -166,7 +172,8 @@ def main() -> None:
     _load_env_key()
     if not os.environ.get("ANTHROPIC_API_KEY"):
         parser.error("no ANTHROPIC_API_KEY: set it in the shell or in the repo's .env")
-    asyncio.run(run(folders, args.out, args.parallel))
+    print(f"budget per photo: {args.budget:g} s" if args.budget > 0 else "budget per photo: none")
+    asyncio.run(run(folders, args.out, args.parallel, args.budget if args.budget > 0 else None))
 
 
 if __name__ == "__main__":

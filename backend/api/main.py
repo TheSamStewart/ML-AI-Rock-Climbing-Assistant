@@ -87,20 +87,21 @@ HOLD_TYPES_ENABLED = os.environ.get("HOLD_TYPES_ENABLED", "1").strip().lower() n
 #ones, so an unreferenced task can be garbage-collected mid-run.
 _hold_type_tasks: set[asyncio.Task] = set()
 
-#A job is bounded at about hold_type.SHEET_TIMEOUT_S + RETRY_TIMEOUT_S
-#(10 + 6 s) plus building the sheets, so a record still "pending" well after that means the job died (an
-#API restart, a Redis blip on its final write). GET reports it as failed so
+#A job is bounded by HOLD_TYPES_JOB_BUDGET_SECONDS (17 s from started_at,
+#building the sheets included), so a record still "pending" well after that
+#means the job died (an API restart, a Redis blip on its final write). GET reports it as failed so
 #the app stops waiting instead of polling a dead job for the full hour.
 HOLD_TYPES_STALE_SECONDS = 60
 
 #/analysis waits for a pending job before starting coaching, so coaching
-#always gets the types the app shows. The job is bounded at about 17 s
-#(hold_type.SHEET_TIMEOUT_S + RETRY_TIMEOUT_S + building the sheets); past
-#this, coaching goes ahead without types. Usually no wait at all: picking holds takes longer
+#always gets the types the app shows. The job finishes within
+#HOLD_TYPES_JOB_BUDGET_SECONDS of started_at; past this wait, coaching goes
+#ahead without types. Usually no wait at all: picking holds takes longer
 #than classifying them (p90 ~4 s).
 HOLD_TYPES_MAX_WAIT_SECONDS = 18
-#The job's whole budget (building the sheets included), counted from when it
-#starts - right after /detect writes started_at. One second less than the
+#The job's whole budget (building the sheets included), counted from the
+#started_at /detect writes, so the Redis write, task scheduling and the first
+#client build come out of it too. One second less than the
 #wait, for the poll interval and the final Redis write, so a big photo's
 #types still land before /analysis gives up.
 HOLD_TYPES_JOB_BUDGET_SECONDS = HOLD_TYPES_MAX_WAIT_SECONDS - 1
@@ -235,10 +236,11 @@ async def detect(response: Response, photo: UploadFile = File(), gravity: str | 
         async with redis_client.pipeline(transaction=True) as pipe:
             pipe.set(f"detections:{detection_id}", json.dumps(detections), ex=DETECTIONS_TTL_SECONDS)
             pipe.set(f"scale:{detection_id}", json.dumps(scale), ex=DETECTIONS_TTL_SECONDS)
+            started_at = time.time()
             if HOLD_TYPES_ENABLED:
                 pipe.set(
                     f"hold_types:{detection_id}",
-                    json.dumps({"status": "pending", "started_at": time.time()}),
+                    json.dumps({"status": "pending", "started_at": started_at}),
                     ex=DETECTIONS_TTL_SECONDS,
                 )
             await pipe.execute()
@@ -250,26 +252,35 @@ async def detect(response: Response, photo: UploadFile = File(), gravity: str | 
     #In the background so /detect returns as fast as before (spec AC 6); the
     #app polls GET /hold-types/{detection_id} for the result.
     if HOLD_TYPES_ENABLED:
-        task = asyncio.create_task(run_hold_type_job(detection_id, image, detections))
+        task = asyncio.create_task(run_hold_type_job(detection_id, image, detections, started_at))
         _hold_type_tasks.add(task)
         task.add_done_callback(_hold_type_tasks.discard)
 
     return {"detection_id": detection_id, "detections": detections, "scale": scale}
 
 
-async def run_hold_type_job(detection_id: str, image: Image.Image, detections: list[dict]) -> None:
+async def run_hold_type_job(
+    detection_id: str, image: Image.Image, detections: list[dict], started_at: float | None = None,
+) -> None:
     """Classify every hold on the photo and cache the result. Never raises:
     any failure is cached as status "failed", and coaching runs without types.
     Cancellation (an API shutdown) records "failed" if it can within
-    HOLD_TYPES_CANCEL_WRITE_SECONDS, then is passed on."""
+    HOLD_TYPES_CANCEL_WRITE_SECONDS, then is passed on.
+
+    `started_at` (the unix time in the pending record) is when the budget
+    starts: the job gets HOLD_TYPES_JOB_BUDGET_SECONDS less the time already
+    gone since then. Without it, the job gets the full budget from now."""
     #Hand the decoded photo on without keeping a reference here, so classify()
     #can free it once the sheets are built rather than after every API call.
     photo = [image]
     del image
     try:
-        result = await hold_type.classify(
-            photo.pop(), detections, hold_type.get_async_client(), budget_s=HOLD_TYPES_JOB_BUDGET_SECONDS,
-        )
+        client = hold_type.get_async_client()
+        budget = HOLD_TYPES_JOB_BUDGET_SECONDS
+        if started_at is not None:
+            #Clamped, so a wall-clock step can't stretch or invert the budget.
+            budget -= min(max(time.time() - started_at, 0.0), budget)
+        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget)
         logger.info(
             "hold types: %s, %d holds, %d in / %d out tokens, $%.5f, %.2fs, %d retried / %d failed sheets",
             detection_id, len(result["types"]), result["usage"]["input_tokens"],

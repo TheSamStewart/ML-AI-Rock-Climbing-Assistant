@@ -71,7 +71,9 @@ RETRY_TIMEOUT_S = 6.0
 MIN_CALL_SECONDS = 3.0
 #These must stay in order: MIN_CALL_SECONDS < RETRY_TIMEOUT_S,
 #REQUEST_TIMEOUT_S <= SHEET_TIMEOUT_S, and SHEET_TIMEOUT_S + RETRY_TIMEOUT_S
-#< api.main.HOLD_TYPES_MAX_WAIT_SECONDS < HOLD_TYPES_STALE_SECONDS.
+#< api.main.HOLD_TYPES_MAX_WAIT_SECONDS < HOLD_TYPES_STALE_SECONDS. The API
+#also caps the whole job (build included) with classify's budget_s:
+#api.main.HOLD_TYPES_JOB_BUDGET_SECONDS = HOLD_TYPES_MAX_WAIT_SECONDS - 1.
 #Requests in flight at once, across every photo this process is classifying
 #(both passes), so a burst of uploads can't run into the API's rate limit.
 MAX_CONCURRENT_CALLS = 16
@@ -85,7 +87,8 @@ SYSTEM_PROMPT = (
     "Hold types (pick the best one for each hold):\n"
     + "\n".join(f"- {name}: {text}" for name, text in HOLD_TYPE_DEFINITIONS.items())
     + f"\n\nMacro vs volume: {MACRO_VS_VOLUME}\n\n"
-    "For each hold give: type (one of the types above; always give your best guess, even when it's hard to tell), "
+    "For each hold give: type (one of the types above; always give your best guess, even when it's hard to tell - "
+    "use \"other\" only for a hold that really isn't one of the other types, not for one that's just hard to tell), "
     "type2 (a second type when the hold is genuinely both, e.g. a sloping pinch, otherwise \"none\"), "
     "and confidence (0 to 1, how likely your type is right; use a low confidence when you're guessing). "
     "Answer for every id you are asked about."
@@ -379,11 +382,12 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
         input_tokens, output_tokens = await _run_pass(client, [(sh, sh.ids) for sh in sheets], first, by_id)
 
     retry = [(sh, ids) for sh in sheets if (ids := _untyped(sh, by_id))]
+    retry_budget = _budget(RETRY_TIMEOUT_S)
     #Not worth starting a retry that couldn't finish within the budget.
-    if retry and _budget(RETRY_TIMEOUT_S) < MIN_CALL_SECONDS:
+    if retry and retry_budget < MIN_CALL_SECONDS:
         retry = []
     if retry:
-        t_in, t_out = await _run_pass(client, retry, _budget(RETRY_TIMEOUT_S), by_id)
+        t_in, t_out = await _run_pass(client, retry, retry_budget, by_id)
         input_tokens += t_in
         output_tokens += t_out
 

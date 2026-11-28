@@ -15,7 +15,7 @@ The hold types the app recognises, and how to tell them apart. It's used for lab
 | Macro | A very large hold, usually fibreglass, gripped directly, often in several places. It's a hold, not a volume. |
 | Jib | A tiny screw-on chip, only usable as a foot. |
 | Volume | A large shape bolted to the wall, with other holds bolted onto it. Not gripped as a hold itself. |
-| Other | Anything that isn't one of the types above (e.g. a feature with no clear grip type). Not for a hold that's just hard to tell: give that its most likely type. |
+| Other | Anything that isn't one of the types above (e.g. a feature with no clear grip type). |
 | ? (failed) | Classification failed, even after a retry (rare, e.g. an API outage). No type is shown. |
 
 **Macro vs volume:** if you would grip it, it's a macro. If holds are bolted onto it and you climb on those, it's a volume.

@@ -443,6 +443,73 @@ async def test_job_reads_the_budget_constant_when_it_runs(mock_redis_client, fak
     assert _budget_passed(classify) == 12.5
 
 
+# run_hold_type_job(detection_id, image, detections, started_at=None): the budget
+# is HOLD_TYPES_JOB_BUDGET_SECONDS less the time since started_at, clamped to 0..17.
+
+
+async def _budget_for_started_at(redis, detection_id, sample_detections, started_at):
+    await _seed_pending(redis, detection_id)
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=_done(SAMPLE_TYPES))) as classify:
+        await api_main.run_hold_type_job(
+            detection_id, Image.new("RGB", (64, 48)), sample_detections, started_at=started_at
+        )
+    classify.assert_awaited_once()
+    return _budget_passed(classify)
+
+
+async def test_job_budget_is_reduced_by_the_time_since_started_at(mock_redis_client, fake_client, sample_detections):
+    budget = await _budget_for_started_at(mock_redis_client, "b5" * 16, sample_detections, time.time() - 5)
+
+    expected = api_main.HOLD_TYPES_JOB_BUDGET_SECONDS - 5
+    assert expected - 0.5 <= budget <= expected, budget
+
+
+async def test_job_budget_with_started_at_long_ago_is_clamped_to_zero(mock_redis_client, fake_client, sample_detections):
+    budget = await _budget_for_started_at(mock_redis_client, "b6" * 16, sample_detections, time.time() - 100)
+
+    assert budget == 0, budget  # clamped, not negative
+
+
+async def test_job_budget_with_started_at_in_the_future_is_the_full_budget(mock_redis_client, fake_client, sample_detections):
+    budget = await _budget_for_started_at(mock_redis_client, "b7" * 16, sample_detections, time.time() + 30)
+
+    assert budget == api_main.HOLD_TYPES_JOB_BUDGET_SECONDS == 17, budget  # not more
+
+
+async def test_job_budget_with_started_at_none_is_the_full_budget(mock_redis_client, fake_client, sample_detections):
+    budget = await _budget_for_started_at(mock_redis_client, "b8" * 16, sample_detections, None)
+
+    assert budget == api_main.HOLD_TYPES_JOB_BUDGET_SECONDS == 17, budget
+
+
+def _job_started_at(job):
+    # started_at=..., by keyword or as the fourth positional argument.
+    args, kwargs = job.call_args
+    if "started_at" in kwargs:
+        return kwargs["started_at"]
+    assert len(args) >= 4, f"the job wasn't given started_at: {job.call_args}"
+    return args[3]
+
+
+async def test_detect_passes_the_pending_records_started_at_to_the_job(
+    client, enabled, mock_job, jpeg_bytes, mock_run_detection, mock_redis_client
+):
+    response = await _post_detect(client, jpeg_bytes)
+    await _let_background_tasks_run()
+
+    assert response.status_code == 200
+    detection_id = response.json()["detection_id"]
+    stored = json.loads(await mock_redis_client.get(f"hold_types:{detection_id}"))
+    mock_job.assert_called_once()
+    assert _job_started_at(mock_job) == stored["started_at"]
+
+
+def test_eval_default_budget_equals_the_job_budget():
+    from accuracy_checks import eval_hold_type
+
+    assert eval_hold_type.DEFAULT_BUDGET_S == api_main.HOLD_TYPES_JOB_BUDGET_SECONDS == 17
+
+
 async def test_job_log_line_includes_retried_sheets(mock_redis_client, fake_client, sample_detections, caplog):
     detection_id = "b3" * 16
     await _seed_pending(mock_redis_client, detection_id)

@@ -22,7 +22,7 @@ HOLD_TYPE_DEFINITIONS = {
     "macro": "A very large hold, usually fibreglass, gripped directly, often in several places. It's a hold, not a volume.",
     "jib": "A tiny screw-on chip, only usable as a foot.",
     "volume": "A large shape bolted to the wall, with other holds bolted onto it. Not gripped as a hold itself.",
-    "other": "Anything that isn't one of the types above (e.g. a feature with no clear grip type). Not for a hold that's just hard to tell: give that its most likely type.",
+    "other": "Anything that isn't one of the types above (e.g. a feature with no clear grip type).",
 }
 
 MACRO_VS_VOLUME = (

@@ -117,7 +117,14 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 1. **The final review's concerns** (below; none fixed): which should be fixed? Concern 1 is the one that matters most.
 2. Should the three declined review items (429 pause, failure logging, no retry of refusals) be done in slice 2, when the eval runs more bursts?
 
-**Final review's concerns** (most severe first; nothing blocking)
+*Final review fixes (human, 2026-11-29: 1, 2, 4, 5 and 6; 3 in slice 2)*
+- `hold_type_defs.py` + `docs/hold_types.md`: "Other" = "Anything that isn't one of the types above (e.g. a feature with no clear grip type)." The "not for hard-to-tell holds" rule moved into `hold_type.SYSTEM_PROMPT` only.
+- `api/main.py`: `/detect` passes its `started_at` to `run_hold_type_job(..., started_at)`, which passes classify 17 s less the time since then, clamped to 0–17 s. Stale comments fixed.
+- `hold_type.py`: the retry budget is worked out once; the order comment mentions the job budget.
+- `eval_hold_type.py`: `DEFAULT_BUDGET_S` 17 and `--budget` (0 = none).
+- Tests (Tester): 6 tests in `test_main_hold_types.py` (budget from `started_at`, clamping, `/detect` passes the record's `started_at`, the eval default equals the job budget) → the four files **511 passed**.
+
+**Final review's concerns** (most severe first; nothing blocking. Fixed above, except 3)
 1. **The new "Other" text reaches coaching and the labellers.** "Not for a hold that's just hard to tell: give that its most likely type" is an instruction to the classifier. But `HOLD_TYPE_DEFINITIONS` also goes into the coaching payload, where it contradicts "Holds without a type couldn't be classified - don't guess their type". It's also in the labelling table, which pushes labellers to guess. *Fix:* make the definition descriptive only, and keep the rule in `SYSTEM_PROMPT` and the "Low confidence" paragraph.
 2. **The 1 s margin doesn't cover the gap between `started_at` and the start of `classify`:** the Redis write, task scheduling, and the first client build after a restart. *Fix:* pass `started_at` to the job and count the budget from it.
 3. **The error is misleading when building the sheets uses up the budget:** it says "every hold type sheet failed (N sheets, retried 0)". *Fix:* its own message.
@@ -127,6 +134,11 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 
 **Known issues / context for the next session**
 - Slice 2 is next. It needs the human's labels on about 10 captures (2–3 of them twice) and should report accuracy by confidence band, the `other` rate, and run-to-run agreement.
+- **Do in slice 2** (human, 2026-11-29):
+  - **Log each sheet's failure reason:** pass, sheet and error, at warning level.
+  - **Pause before retrying 429/529 errors and connection errors:** honour `retry-after`, or about 0.5–1 s, within the retry budget. Don't retry errors that can't succeed (400, 401, 403).
+  - **Give the case where building the sheets uses up the budget its own error message** (final review, concern 3).
+  - **Refusals stay retried:** they're rare, and the extra cost is about 0.01p.
 - `backend/field_captures_scans.zip` is still untracked. Keep it out of `/checkpoint`.
 - The burst numbers above predate the budget; re-run the eval once concern 4 is settled.
 
