@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import math
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from uuid import uuid4
 
 from wall_analysis import bolts
 from wall_analysis import detection
+from wall_analysis import hold_type
 from wall_analysis import scale as scale_module
 from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -35,6 +37,14 @@ async def lifespan(_app: FastAPI):
     #photo that arrives mid-warm-up just loads the model itself, as before.
     threading.Thread(target=_warm_model, name="yolo-warm-up", daemon=True).start()
     yield
+    #Shutdown (including every --reload in dev): stop the hold type jobs still
+    #running and give them a moment to record "failed", so the app and
+    #/analysis don't wait on a job that no longer exists.
+    jobs = list(_hold_type_tasks)
+    for job in jobs:
+        job.cancel()
+    if jobs:
+        await asyncio.wait(jobs, timeout=HOLD_TYPES_SHUTDOWN_SECONDS)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -66,6 +76,35 @@ IDEMPOTENCY_TTL_SECONDS = 60 * 60 * 24  # 24h
 #stale cache entries.
 
 DETECTIONS_TTL_SECONDS = 60 * 60  # 1h
+
+#Hold type classification (#43): after /detect, every hold is classified in
+#the background and the result cached under hold_types:{detection_id} for the
+#same 1h. Off switch for cost or outages, no code change needed.
+
+HOLD_TYPES_ENABLED = os.environ.get("HOLD_TYPES_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off", "")
+
+#Strong references to the running background jobs: asyncio only keeps weak
+#ones, so an unreferenced task can be garbage-collected mid-run.
+_hold_type_tasks: set[asyncio.Task] = set()
+
+#A job is bounded at about hold_type.SHEET_TIMEOUT_S (20 s) plus building the
+#sheets, so a record still "pending" well after that means the job died (an
+#API restart, a Redis blip on its final write). GET reports it as failed so
+#the app stops waiting instead of polling a dead job for the full hour.
+HOLD_TYPES_STALE_SECONDS = 60
+
+#/analysis waits for a pending job before starting coaching, so coaching
+#always gets the types the app shows. The job is bounded at about 22 s
+#(hold_type.SHEET_TIMEOUT_S + building the sheets); past this, coaching goes
+#ahead without types. Usually no wait at all: picking holds takes longer
+#than classifying them (p90 ~4 s).
+HOLD_TYPES_MAX_WAIT_SECONDS = 30
+HOLD_TYPES_POLL_SECONDS = 0.25
+
+#A cancelled job (API shutdown) tries to record "failed" for this long, and
+#shutdown waits this long for the cancelled jobs to finish.
+HOLD_TYPES_CANCEL_WRITE_SECONDS = 1
+HOLD_TYPES_SHUTDOWN_SECONDS = 3
 
 #Fewer than this many holds isn't enough to build a real climbing sequence -
 #keep in sync with the mobile app's own minimum in PhotoPreview.tsx.
@@ -184,20 +223,114 @@ async def detect(response: Response, photo: UploadFile = File(), gravity: str | 
         t_bolts - t_yolo, t_scale - t_bolts, t_done - t_scale, t_done - t_yolo,
     )
 
-    #Both keys written in one transaction so /analysis never sees one without the other.
+    #The keys are written in one transaction so /analysis never sees one without the others.
 
     detection_id = uuid4().hex
     try:
         async with redis_client.pipeline(transaction=True) as pipe:
             pipe.set(f"detections:{detection_id}", json.dumps(detections), ex=DETECTIONS_TTL_SECONDS)
             pipe.set(f"scale:{detection_id}", json.dumps(scale), ex=DETECTIONS_TTL_SECONDS)
+            if HOLD_TYPES_ENABLED:
+                pipe.set(
+                    f"hold_types:{detection_id}",
+                    json.dumps({"status": "pending", "started_at": time.time()}),
+                    ex=DETECTIONS_TTL_SECONDS,
+                )
             await pipe.execute()
     except RedisError:
         logger.exception("detect: failed to cache detections")
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"detail": "Couldn't save detection results - try again."}
 
+    #In the background so /detect returns as fast as before (spec AC 6); the
+    #app polls GET /hold-types/{detection_id} for the result.
+    if HOLD_TYPES_ENABLED:
+        task = asyncio.create_task(run_hold_type_job(detection_id, image, detections))
+        _hold_type_tasks.add(task)
+        task.add_done_callback(_hold_type_tasks.discard)
+
     return {"detection_id": detection_id, "detections": detections, "scale": scale}
+
+
+async def run_hold_type_job(detection_id: str, image: Image.Image, detections: list[dict]) -> None:
+    """Classify every hold on the photo and cache the result. Never raises:
+    any failure is cached as status "failed", and coaching runs without types.
+    Cancellation (an API shutdown) records "failed" if it can within
+    HOLD_TYPES_CANCEL_WRITE_SECONDS, then is passed on."""
+    #Hand the decoded photo on without keeping a reference here, so classify()
+    #can free it once the sheets are built rather than after every API call.
+    photo = [image]
+    del image
+    try:
+        result = await hold_type.classify(photo.pop(), detections, hold_type.get_async_client())
+        logger.info(
+            "hold types: %s, %d holds, %d in / %d out tokens, $%.5f, %.2fs, %d failed sheets",
+            detection_id, len(result["types"]), result["usage"]["input_tokens"],
+            result["usage"]["output_tokens"], result["cost_usd"], result["seconds"],
+            result.get("failed_sheets", 0),
+        )
+    except asyncio.CancelledError:
+        logger.warning("hold types: %s cancelled", detection_id)
+        try:
+            await asyncio.wait_for(
+                _write_hold_types(detection_id, {"status": "failed", "error": "cancelled"}),
+                HOLD_TYPES_CANCEL_WRITE_SECONDS,
+            )
+        except BaseException:  # noqa: BLE001 - best effort; the cancellation below is what matters
+            pass
+        raise
+    except Exception as e:
+        logger.warning("hold types: %s failed", detection_id, exc_info=True)
+        result = {"status": "failed", "error": str(e) or type(e).__name__}
+    try:
+        await _write_hold_types(detection_id, result)
+    except Exception:
+        logger.exception("hold types: %s couldn't be cached", detection_id)
+
+
+async def _write_hold_types(detection_id: str, record: dict) -> None:
+    #Only replace the pending record /detect wrote, keeping its TTL: the types
+    #expire with the detections, and a key that's already gone (expired,
+    #flushed) isn't brought back.
+    await redis_client.set(f"hold_types:{detection_id}", json.dumps(record), xx=True, keepttl=True)
+
+
+def _stale_pending(record: dict) -> bool:
+    """A pending record the app should stop waiting for: its job died (started
+    too long ago), or its start time can't be trusted (in the future beyond
+    the same margin - a clock step or a bad value - or not a finite number)."""
+    started_at = record.get("started_at")
+    if started_at is None:
+        return False
+    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or not math.isfinite(started_at):
+        return True
+    return abs(time.time() - started_at) > HOLD_TYPES_STALE_SECONDS
+
+
+@app.get("/hold-types/{detection_id}")
+async def get_hold_types(detection_id: str, response: Response):
+    if not HOLD_TYPES_ENABLED:
+        return {"status": "disabled", "types": []}
+    try:
+        cached = await redis_client.get(f"hold_types:{detection_id}")
+    except RedisError:
+        logger.exception("hold-types: redis read failed")
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"detail": "Couldn't read hold types - try again."}
+    if cached is None:
+        response.status_code = status.HTTP_404_NOT_FOUND
+        return {"detail": "No hold types for this photo - it may have expired."}
+    try:
+        record = json.loads(cached)
+    except ValueError:
+        record = None
+    if not isinstance(record, dict):
+        return {"status": "failed", "types": []}
+    record_status = record.get("status", "failed")
+    if record_status == "pending" and _stale_pending(record):
+        record_status = "failed"
+    types = record.get("types") if record_status == "done" else []
+    return {"status": record_status, "types": types if isinstance(types, list) else []}
 
 
 @app.post("/analysis", status_code=status.HTTP_202_ACCEPTED)
@@ -289,6 +422,15 @@ async def analysis(
         response.status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
         return {"detail": "One or more selected hold ids were not found in the detection results."}
 
+    #Hold types (#43): wait for the background job if it's still running,
+    #then attach them; if it failed or ran out of time the holds stay exactly
+    #as before and coaching runs without them. Before the idempotency key is
+    #reserved, so a duplicate request waiting alongside can't start a second task.
+    #A client that gave up during the wait gets no task (nobody would read it).
+    if not await _attach_hold_types(detection_id, holds, request):
+        response.status_code = 499
+        return {"detail": "Client disconnected before the analysis started."}
+
     #Grid units only - the worker converts to cm with bolt_spacing_cm.
 
     route = {
@@ -336,6 +478,70 @@ async def analysis(
     await redis_client.set(redis_key, task.id, ex=IDEMPOTENCY_TTL_SECONDS)
 
     return {"task_id" : task.id}
+
+async def _read_hold_types(detection_id: str, request: Request) -> tuple[dict | None, str]:
+    """The hold_types: record, waiting while it's pending, and how the read
+    ended: "ok", "missing" (no key), "unreadable" (Redis error, invalid JSON,
+    not an object) or "disconnected" (the client left during the wait).
+
+    The wait ends at the earlier of started_at + HOLD_TYPES_MAX_WAIT_SECONDS
+    and HOLD_TYPES_MAX_WAIT_SECONDS of waiting here (a local clock, so a clock
+    step or a bad started_at can't stretch it)."""
+    local_deadline = time.monotonic() + HOLD_TYPES_MAX_WAIT_SECONDS
+    while True:
+        try:
+            cached = await redis_client.get(f"hold_types:{detection_id}")
+            record = json.loads(cached) if cached is not None else None
+        except (RedisError, ValueError):
+            logger.warning("analysis: couldn't read hold types", exc_info=True)
+            return None, "unreadable"
+        if cached is None:
+            return None, "missing"
+        if not isinstance(record, dict):
+            return None, "unreadable"
+        if record.get("status") != "pending":
+            return record, "ok"
+        started_at = record.get("started_at")
+        #No started_at: an older record with no way to bound the wait.
+        if isinstance(started_at, bool) or not isinstance(started_at, (int, float)) or not math.isfinite(started_at):
+            return record, "ok"
+        if time.time() >= started_at + HOLD_TYPES_MAX_WAIT_SECONDS or time.monotonic() >= local_deadline:
+            return record, "ok"
+        if await request.is_disconnected():
+            return record, "disconnected"
+        await asyncio.sleep(HOLD_TYPES_POLL_SECONDS)
+
+
+async def _attach_hold_types(detection_id: str, holds: list[dict], request: Request) -> bool:
+    """Attach the picked holds' types (waiting for a running job first).
+    Returns False only if the client disconnected during the wait."""
+    if not HOLD_TYPES_ENABLED:
+        return True
+    waited = time.perf_counter()
+    record, outcome = await _read_hold_types(detection_id, request)
+    record_status = record.get("status") if record is not None else outcome
+    attached = 0
+    if record is not None and record_status == "done":
+        types = record.get("types")
+        by_id = {}
+        for t in types if isinstance(types, list) else []:
+            #Only well-formed entries; anything else is skipped, never a 500.
+            if isinstance(t, dict) and isinstance(t.get("id"), int) and not isinstance(t.get("id"), bool):
+                by_id.setdefault(t["id"], t)
+        for hold in holds:
+            found = by_id.get(hold["id"])
+            if not found or found.get("type") is None:
+                continue
+            hold["type"] = found["type"]
+            if found.get("type2") is not None:
+                hold["type2"] = found["type2"]
+            attached += 1
+    logger.info(
+        "analysis: hold types %s after %.2fs wait, %d of %d picked holds typed",
+        record_status, time.perf_counter() - waited, attached, len(holds),
+    )
+    return outcome != "disconnected"
+
 
 @app.get("/analysis/{task_id}")
 async def getAnalysis(task_id: str):

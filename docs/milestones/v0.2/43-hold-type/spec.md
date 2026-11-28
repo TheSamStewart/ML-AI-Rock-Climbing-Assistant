@@ -33,8 +33,94 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
 - **App:** a new endpoint, `GET /hold-types/{detection_id}`, returns the types, or "pending" while the background job runs. The app polls it after `/detect` and shows each hold's type on the photo.
 - **Coaching:** the worker adds each picked hold's `type` (and `type2` if set) to the route data and explains them in the prompt. If there are no types (pending, failed, unsure), coaching runs as before.
 
-### Contracts (for the Tester)
-To be filled at `/start-slice 1` once the shapes are agreed: the classifier function's signature, the Redis key and value, the endpoint's response, and the worker payload field.
+### Contracts (for the Tester): slice 1
+**`wall_analysis/hold_type.py`**
+- `HOLD_TYPES`: the ten types, in this order: `jug`, `crimp`, `rail`, `sloper`, `pinch`, `pocket`, `macro`, `jib`, `volume`, `other`.
+- `MODEL = "claude-haiku-5-5"`.
+- `build_sheets(image, detections) -> list[Sheet]`
+  - `image` is the full-resolution, upright PIL photo.
+  - `detections` is `/detect`'s list. Each detection has `id`, `class_name`, a `polygon` of normalized `{x, y}` points, and `centroid`.
+  - Every `HOLD` and `VOLUME` detection appears in exactly one sheet, labelled with its `id`. Other classes are left out.
+  - A `Sheet` has:
+    - `ids`: the detection ids in that sheet
+    - `jpeg`: the JPEG bytes
+    - `size`: `(width, height)`, each side ≤ 1568 px
+  - A sheet holds at most 100 crops. No detections gives `[]`.
+- `parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]` turns one sheet's model answer into `{id: {"type", "type2", "confidence"}}` for every id in `ids`:
+  - `answer` is `{"holds": [{"id": int, "type": str, "type2": str, "confidence": number}, ...]}`.
+  - A `type` not in `HOLD_TYPES` (including `"unsure"`) becomes `None`.
+  - A `type2` not in `HOLD_TYPES` (including `"none"`), or equal to `type`, becomes `None`. So does any `type2` when `type` is `None` (added 2026-11-28 after the Tester's question).
+  - `confidence` is clamped to 0–1, or `None` if it isn't a number.
+  - An id in `ids` that the answer doesn't mention gets all `None`. Ids not in `ids` are ignored. If an id appears twice, the first one counts.
+- `async classify(image, detections, client) -> dict` makes one call per sheet, run in parallel, and returns:
+  - `status`: `"done"`
+  - `types`: `[{"id", "type", "type2", "confidence", "source": "vlm"}]`, one per classified detection, in detection order
+  - `model`
+  - `usage`: `{"input_tokens", "output_tokens"}`, summed across sheets
+  - `cost_usd`
+  - `seconds`
+
+  **Request settings** (one request per sheet):
+  - `model` is `MODEL`, with thinking disabled.
+  - `output_config.format` is a `json_schema`:
+    - `type` is an enum of `HOLD_TYPES` + `"unsure"`
+    - `type2` is an enum of `HOLD_TYPES` + `"none"`
+  - `max_tokens` is `MAX_TOKENS_PER_HOLD` (60) × the holds on the sheet + `MAX_TOKENS_BASE` (200).
+
+  **Limits** (review fixes, 2026-11-28):
+  - Each sheet must finish within `SHEET_TIMEOUT_S` (20 s). That includes the SDK's retries and waiting for a call slot; a sheet over the limit counts as failed.
+  - Once a sheet has its call slot:
+    - if less than `MIN_CALL_SECONDS` (5) of its 20 s is left, it isn't sent at all (it fails, so its holds get "?")
+    - otherwise the request's `timeout` is the smaller of `REQUEST_TIMEOUT_S` and the time left.
+  - At most `MAX_CONCURRENT_CALLS` (8) requests are in flight at once, across all photos in the process.
+  - `classify` doesn't keep the photo after the sheets are built.
+
+  A sheet whose call fails (an API error, a refusal, a truncated or unparseable answer, the time limit, or **any other exception** while making or reading the call) gives its holds `type`, `type2` and `confidence` all `None` ("?"), and the other sheets keep their types. The result adds `"failed_sheets"`, the number of sheets that failed. It raises `HoldTypeError` only if **every** sheet fails. (Changed 2026-11-28 by the human; it was all-or-nothing.)
+- `get_async_client()`: the lazily created `anthropic.AsyncAnthropic(max_retries=1)`. Tests patch it.
+- **The time limits must stay in this order** (otherwise the race or a stuck "pending" comes back): `MIN_CALL_SECONDS < REQUEST_TIMEOUT_S ≤ SHEET_TIMEOUT_S < api.main.HOLD_TYPES_MAX_WAIT_SECONDS < api.main.HOLD_TYPES_STALE_SECONDS`.
+- `HOLD_TYPES`, `HOLD_TYPE_DEFINITIONS` and `MACRO_VS_VOLUME` live in `wall_analysis/hold_type_defs.py`, which imports nothing heavy (no PIL or anthropic), so the worker can use the definitions alone. `hold_type` re-exports the same objects.
+- `MACRO_VS_VOLUME`: the "Macro vs volume" rule, word for word from `docs/hold_types.md`, used in the classifier prompt.
+
+**Redis:** key `hold_types:{detection_id}`, with TTL `DETECTIONS_TTL_SECONDS` (1 h). The value is JSON:
+- `{"status": "pending", "started_at": <unix seconds>}`, written by `/detect` in the same transaction as `detections:` and `scale:`
+- then `classify`'s dict when it's done
+- or `{"status": "failed", "error": str}`
+
+The job's final write only replaces an existing key and keeps its TTL (`xx`, `keepttl`). If the key has gone (expired or flushed), nothing is written.
+
+**`api/main.py`:**
+- `HOLD_TYPES_ENABLED` (module-level bool, from the env var of the same name, default on; `0`, `false`, `no`, `off` or empty turn it off). When it's off, `/detect` writes no `hold_types:` key and starts no job, and `/analysis` attaches no types even if a key exists.
+- `/detect`'s response body and status codes are unchanged. If the cache write fails (503), no job starts. When enabled, it starts `run_hold_type_job(detection_id, image, detections)` in the background (`asyncio.create_task`) and returns without waiting for it.
+- `async run_hold_type_job(detection_id, image, detections)` calls `hold_type.classify` and writes the result (see Redis above). Any exception is written as `failed`. It never raises, except for cancellation (an API shutdown):
+  - it first tries to write `{"status": "failed", "error": "cancelled"}` (same `xx`/`keepttl` rule), giving up after `HOLD_TYPES_CANCEL_WRITE_SECONDS` (1)
+  - then it passes the cancellation on.
+- **API shutdown** (lifespan): cancels the hold-type jobs still running and waits up to `HOLD_TYPES_SHUTDOWN_SECONDS` (3) for them to finish, so they can record `failed`.
+- `GET /hold-types/{detection_id}`:
+  - disabled: 200 `{"status": "disabled", "types": []}`
+  - key missing (unknown or expired): 404 `{"detail": ...}`
+  - otherwise: 200 `{"status", "types"}`, where `types` is `[]` unless the status is `done`
+  - reported as `failed`:
+    - a `pending` record whose `started_at` is more than `HOLD_TYPES_STALE_SECONDS` (60) ago (the job died, e.g. an API restart)
+    - a `pending` record whose `started_at` is more than `HOLD_TYPES_STALE_SECONDS` in the future (a clock step or a bad value)
+    - a `pending` record whose `started_at` isn't a finite number (`NaN`, `Infinity`)
+    - a record that isn't a JSON object
+  - a `pending` record with no `started_at` stays `pending`
+  - Redis error: 503
+- `/analysis`: if `hold_types:` has status `done`, each picked hold in `route["holds"]` gets `"type"` (and `"type2"`, when not `None`) for a non-`None` type. Otherwise the holds are exactly as before.
+- **`/analysis` waits for the types before starting coaching** (human, 2026-11-28):
+  - It waits only while the record is `pending` with a `started_at`. It re-reads every `HOLD_TYPES_POLL_SECONDS` (0.25) and stops on `done`, `failed`, a gone key, or once `started_at + HOLD_TYPES_MAX_WAIT_SECONDS` (30) has passed. Then it attaches as above, so a wait that runs out means no types.
+  - A `pending` record without `started_at` isn't waited for, and with the flag off there's no wait.
+  - A Redis error while waiting ends the wait, with no types.
+  - The wait also ends `HOLD_TYPES_MAX_WAIT_SECONDS` after `/analysis` itself started waiting (a local clock), whatever `started_at` says. So a clock step or a bad `started_at` can't hold the request longer.
+  - **Client gone:** if the client disconnects during the wait, `/analysis` starts no task and reserves no key. It returns status 499 (nobody receives it).
+  - The wait happens before the idempotency key is reserved, so a duplicate request can't start a second task.
+  - `/analysis` logs the status it ended with, and tells "missing" (no key) apart from "unreadable" (a Redis error, invalid JSON, or a non-object).
+  - A `done` record whose `types` isn't a list, or whose entries aren't objects with an integer `id`, attaches nothing for those entries and never causes a 500.
+
+**`coaching/worker.py` `build_route_data`:**
+- A hold with `type` gets `"type"` (and `"type2"`, if present) in its entry.
+- When at least one hold has a type, the data gets a `"hold_types"` block: a `guidance` string, plus `definitions`, which maps each type to its one-line identification from `docs/hold_types.md`.
+- With no types, the output is exactly as before.
 
 ## Acceptance criteria
 1. **Every hold gets a type or "unsure".** Each `HOLD` and `VOLUME` detection on a photo gets a result within **5 s** (p90) of `/detect` returning (human, 2026-11-28).
@@ -45,7 +131,7 @@ To be filled at `/start-slice 1` once the shapes are agreed: the classifier func
    - **Target: at least 95% of the types shown are correct, excluding "?"** (human, 2026-11-28). Coverage (the share of holds that get a type) is reported alongside it. **Coverage: at least 95% of holds get a type** (human, 2026-11-28).
 4. **Cost:** the all-holds pass costs **≤ 0.3p** per photo on average, measured from `usage` (human, 2026-11-28; Haiku is estimated at about 0.2p).
 5. **App:** each hold's type shows on the photo, and holds still pending or unsure show nothing or "?". `npx tsc --noEmit` is clean, and lint has no new problems. The wall-angle degree readout stays.
-6. **Never breaks the normal flow:** if classification fails, times out or is turned off, `/detect`, `/analysis` and coaching work as before (with no types). `/detect`'s response time doesn't change, because classification runs in the background.
+6. **Never breaks the normal flow:** if classification fails, times out or is turned off, `/detect`, `/analysis` and coaching work as before (with no types). `/detect`'s response time doesn't change, because classification runs in the background. Exception (human, 2026-11-28): `/analysis` may wait for types that are still being classified, at most until `HOLD_TYPES_MAX_WAIT_SECONDS` (30 s) after `/detect`. The app slice (5) should show that wait as part of "Submitting…".
 7. **The coaching eval score doesn't drop.** This needs #41. Until #41 exists, the human compares coaching with and without types on 3 captures.
 8. The full test suite passes.
 
@@ -64,7 +150,7 @@ To be filled at `/start-slice 1` once the shapes are agreed: the classifier func
 | 1 | **Plan 3 end to end.** `wall_analysis/hold_type.py`: crop each `HOLD` from the full photo (padded, outline drawn), pack the crops into numbered contact sheets, and make one Claude Haiku call with a structured-output schema. It runs in the background after `/detect`, the result is cached in Redis, `GET /hold-types/{id}` serves it, and the worker passes the picked holds' types to the prompt. Unit tests with a mocked client | A real photo gets types for all its holds, and they appear in the coaching prompt. AC 2, 6 and 8 hold. Token count and cost per photo measured |
 | 2 | **The eval set and the eval script.** A labelling helper writes numbered crop sheets per capture for the human to label, plus `accuracy_checks/eval_hold_type.py`. Plan 3 is scored: Haiku with sheets vs full crops, plus Sonnet | Labels exist for about 10 captures (2–3 labelled twice). Baseline numbers for AC 3 and 4. The target is agreed |
 | 3 | **Plan 4b: train the local classifier.** A dataset script turns the Roboflow / Kaggle boxes into crops with our label map. A Colab notebook trains the candidates (see Decisions: classifier models). Each is scored by the slice-2 eval | Each candidate's AC 3 numbers on the same labels. Weights stored where the backend can load them (`models/`, gitignored like `best.pt`) |
-| 4 | **The local classifier in the backend,** behind the same interface as Plan 3 (a setting chooses `vlm` / `local` / `local+vlm`). Fine-tune on our own labelled holds and on the corrected Plan 3 labels. Choose between them or combine them using the eval | One configuration chosen on AC 1, 3 and 4. Latency on CPU measured |
+| 4 | **The local classifier in the backend,** behind the same interface as Plan 3 (a setting chooses `vlm` / `local` / `local+vlm`). Fine-tune on our own labelled holds and on the corrected Plan 3 labels. Try the **appearance-reuse candidate** (nearest neighbour over holds already classified; see Decisions). Choose between them or combine them using the eval | One configuration chosen on AC 1, 3 and 4. Latency on CPU measured |
 | 5 | **App:** poll `/hold-types`, and show each hold's type on the photo (a label or icon per hold, "?" when unsure) | AC 5 |
 | 6 | **Coaching check and docs.** The coaching comparison (AC 7), then `architecture.md`, `decisions.md` and `testing.md` | AC 7. Issue done |
 
@@ -88,6 +174,55 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
 - **Accuracy is measured on the shown types only:** ≥ 95% correct, excluding "?" (human, 2026-11-28).
 - **Coverage: at least 95% of holds get a type**, so no more than 5% are "?" (human, 2026-11-28).
 - **Double labelling** (human, 2026-11-28): the human labels about 10 captures, then 2–3 of them again a few days later without looking. Their agreement with themselves is the most the eval can show. Below 95%, tighten `docs/hold_types.md`, merge types that keep getting confused, or revisit the target.
+- **Slice 1 choices** (human, 2026-11-28):
+  - **A background job in the API** (`asyncio.create_task` after `/detect`, with the async Anthropic client). If it slows the API, it moves to a Celery task on its own queue.
+  - `ANTHROPIC_API_KEY` is added to the `api` service in `docker-compose.yml`.
+  - **No type restriction by detection class for now** (a VOLUME detection may come out as any type). We'll see how it goes in the slice-2 eval.
+  - Approved: running the 15 field captures through Haiku to measure time and cost (estimated < 2p in total).
+  - No daily spend cap yet; there's an on/off setting (`HOLD_TYPES_ENABLED`).
+  - Speed: low effort and no thinking, a compact answer, one call per sheet in parallel. Cells are labelled with the detection `id`.
+  - **A failed sheet gives "?" for just its holds** (human, 2026-11-28). The rest of the photo keeps its types; the photo fails only if every sheet fails.
+  - **15 holds per sheet** (measured 2026-11-28 on the 15 field captures: 100 per sheet gave p90 8.7 s, 30 gave 6.0 s, 15 gave 3.7 s). It stays within the contract's "at most 100".
+  - **Skipping tiny or low-confidence detections is deferred:** every HOLD and VOLUME is classified (AC 1 coverage).
+- **Slice 1 review fixes** (human, 2026-11-28: the reviewer's concerns 1–9): stale-pending → failed, bounded time per sheet, a call limit, a token limit per sheet, the photo freed after the sheets are built, the off switch passed through docker-compose, type2/unsure rules added to `docs/hold_types.md`, robust GET, and a TTL-keeping final write. The same-photo cache wasn't approved; it stays a suggestion.
+- **Second review fixes** (human, 2026-11-28: all of them):
+  - client disconnect ends the wait
+  - a local cap on the wait
+  - future or non-finite `started_at` reported as stale
+  - late sheets skipped
+  - any per-sheet exception gives "?"
+  - docker-compose: `${HOLD_TYPES_ENABLED-1}` (so empty = off) and the `up -d` command
+  - a best-effort `failed` on cancel, plus shutdown cleanup
+  - a malformed `done` record can't 500 `/analysis`
+  - test gaps
+  - the eval uses the production client and can run photos in parallel (`--parallel`).
+- **Research and options considered** (2026-11-28; the human asked what a top professional would do):
+  - **How specialists do it:**
+    - Detect, then classify crops.
+    - Define the labels (and their overlaps) before choosing a model.
+    - Use model-assisted labelling (the model proposes, the human corrects).
+    - Try options cheapest first: zero-shot vision model → frozen features + a linear classifier → fine-tuned classifier, and let the eval choose.
+    - Abstain when unsure.
+    - Report a per-class confusion matrix and macro-F1, holding out whole walls or sessions, not random holds.
+  - **Option A (rejected):** ask the coaching call itself for the types. Cheapest, and it has the route context, but the types can't be shown in the app or measured, so it can't meet the done-when.
+  - **Retraining YOLO with type classes (rejected):** it failed before; see the first decision.
+  - **Option 4a (not for production):** run a Roboflow Universe model through Roboflow's hosted API.
+    - Universe models' weights can't be downloaded (only datasets can), so the app would depend on Roboflow's service.
+    - It's a multi-class detector, with the same weakness as above; its pricing and the model licences weren't found.
+    - At most a baseline in the eval.
+  - **CLIP / SigLIP zero-shot (rejected):** weak on fine-grained classes.
+  - **The public datasets** are detection datasets from other gyms. Their labels don't match our list and their quality is unchecked, so they're a head start for Plan 4b, not the main data.
+  - **How Plan 3 and 4b fit:** every corrected Haiku label becomes training data for Plan 4b. If the local classifier reaches the target, it can type every hold for free, with Haiku kept for the picked holds or dropped.
+  - **Classifying every hold on demand** (only when the user opens a "show types" view) was rejected: the first look is slow, and coaching would need its own call; at about 0.1p per photo the saving isn't worth it.
+  - **Cost estimate behind "every hold":** contact sheets of crops make ~200 holds about 8k input + 3k output tokens, about 0.2p on Haiku vs about 4p on Sonnet (Haiku 5.5 $0.10/$0.50, Sonnet 5.5 $2/$10 per million tokens). Measured: 0.097p mean.
+- **The 95% target vs the labels:** a model can't be shown to be more accurate than the labels it's checked against. Borderline holds (small jug vs big crimp, sloper vs pinch) make some disagreement unavoidable, hence the double labelling. Note: 95% coverage together with 95% precision means about 90% of all holds correctly typed.
+- **Same-photo cache (offered, not approved yet):** store the result under a fingerprint of the photo bytes plus its detections (and the classifier model), so a retried or repeated upload reuses the types with no API call and gives the same answer. About 20 lines.
+- **Candidate for slices 3–4: reuse types across photos by appearance** (human, 2026-11-28). Embed each crop (DINOv2, as in Plan 4b) and reuse the type of a very close match among holds already classified or labelled. This is in effect a nearest-neighbour classifier. Measure it on the eval before using it. Risks:
+  - similar-looking holds of different types
+  - wall resets make old entries stale
+  - privacy of a shared crop store (no user accounts yet)
+
+  Matching by wall position (lining photos up, as in #38) isn't planned: it's heavy and fragile.
 - **Classifier models for Plan 4b (proposed):**
   - **YOLO-cls** (Ultralytics, already a dependency; ImageNet-pretrained): the simplest to train on Colab and fast on CPU.
   - **DINOv2 ViT-S/14, frozen, plus a linear classifier:** the strongest choice on small datasets and the most robust to a change of gym. Loading it needs `torch.hub` (no new pip package; it downloads code from GitHub) or `timm` (a new dependency): to ask.

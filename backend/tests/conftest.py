@@ -30,6 +30,37 @@ def mock_redis_client():
         yield fake_redis
 
 
+@pytest.fixture(autouse=True)
+def hold_types_disabled_by_default():
+    # #43: /detect starts a background hold-type job (a real Claude call) when
+    # HOLD_TYPES_ENABLED is on. Off by default so no existing test makes an API
+    # call or writes a hold_types: key; tests that need it on patch it to True.
+    # No create=True: if main.py loses the flag, every test fails loudly.
+    with patch("api.main.HOLD_TYPES_ENABLED", False):
+        yield
+
+
+try:
+    from anthropic.resources.messages import AsyncMessages as _AsyncMessages
+except ImportError:  # SDK layout changed: the guard below becomes a no-op
+    _AsyncMessages = None
+
+
+@pytest.fixture(autouse=True)
+def no_real_async_anthropic_calls():
+    # Safety net: a real AsyncAnthropic().messages.create anywhere in the suite
+    # fails instead of spending money. Fake clients in tests are unaffected.
+    if _AsyncMessages is None:
+        yield
+        return
+
+    async def _refuse(*args, **kwargs):
+        raise AssertionError("a test tried to make a real Anthropic API call")
+
+    with patch.object(_AsyncMessages, "create", _refuse):
+        yield
+
+
 @pytest.fixture
 def anyio_backend():
     # Restrict anyio-marked async tests to asyncio - trio isn't a project

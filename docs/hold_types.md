@@ -20,4 +20,8 @@ The hold types the app recognises, and how to tell them apart. It's used for lab
 
 **Macro vs volume:** if you would grip it, it's a macro. If holds are bolted onto it and you climb on those, it's a volume.
 
+**Second type:** a hold that is genuinely two types (for example a sloping pinch) gets both: the main type first, the second as `type2`.
+
+**? (unsure):** only when the type really can't be told from the photo.
+
 **Covered elsewhere, not types:** which way a hold faces (undercling, sidepull, gaston: #44); positive or incut (#45); size (#46); whether it's a foothold on this route (#47).

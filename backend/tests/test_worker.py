@@ -1,6 +1,8 @@
 import importlib
 import json
 import math
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -752,3 +754,154 @@ def test_wall_length_is_labelled_from_the_users_answer(whole, expect):
 
 def test_no_answer_no_label():
     assert "wall_length_is" not in build_route_data(_route_with_axes([(0.5, 0.9), (0.5, 0.4), (0.8, 0.4)]))
+
+
+# --- hold types (#43 slice 1) --------------------------------------------------
+# /analysis adds "type" (and "type2" when set) to the picked holds whose
+# classification is done; build_route_data passes them on and, when any hold
+# has a type, adds a "hold_types" block explaining the types.
+
+HOLD_TYPE_NAMES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
+HOLD_TYPES_DOC = Path(__file__).resolve().parents[2] / "docs" / "hold_types.md"
+
+
+def _doc_definitions():
+    # "| Jug | Deep, positive hold ... |" -> {"jug": "Deep, positive hold ..."}
+    defs = {}
+    for line in HOLD_TYPES_DOC.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^\|\s*([A-Za-z]+)\s*\|\s*(.+?)\s*\|\s*$", line)
+        if m and m.group(1).lower() in HOLD_TYPE_NAMES:
+            defs[m.group(1).lower()] = m.group(2)
+    return defs
+
+
+def _typed_route(**overrides):
+    route = _route(**overrides)
+    route["holds"][0].update({"type": "jug", "type2": "pinch"})  # id 7
+    route["holds"][1].update({"type": "crimp"})                  # id 3
+    return route                                                 # id 5: no type
+
+
+def test_route_data_passes_type_and_type2_per_hold():
+    data = build_route_data(_typed_route())
+
+    h7, h3, h5 = data["holds"]
+    assert (h7["type"], h7["type2"]) == ("jug", "pinch")
+    assert h3["type"] == "crimp" and "type2" not in h3
+    assert "type" not in h5 and "type2" not in h5
+    for h, original in zip(data["holds"], HOLD_LIST):
+        assert {k: v for k, v in h.items() if k not in ("type", "type2")} == original
+    json.dumps(data)
+
+
+def test_route_data_hold_types_block_when_any_hold_has_a_type():
+    data = build_route_data(_typed_route())
+
+    block = data["hold_types"]
+    assert set(block) == {"guidance", "definitions"}
+    assert isinstance(block["guidance"], str) and block["guidance"].strip()
+    assert set(block["definitions"]) == set(HOLD_TYPE_NAMES)
+    assert all(isinstance(v, str) and v.strip() for v in block["definitions"].values())
+
+
+def test_route_data_hold_type_definitions_come_from_the_hold_types_table():
+    if not HOLD_TYPES_DOC.exists():
+        pytest.skip("docs/hold_types.md not available")
+    doc = _doc_definitions()
+    assert set(doc) == set(HOLD_TYPE_NAMES), "the table should list all ten types"
+
+    definitions = build_route_data(_typed_route())["hold_types"]["definitions"]
+
+    for name in HOLD_TYPE_NAMES:
+        # Exact: the table is the source of truth (spec: its one-line identification).
+        assert definitions[name] == doc[name], f"{name}: out of sync with docs/hold_types.md"
+
+
+def test_route_data_definitions_are_hold_type_defs():
+    # Spec (2026-11-28): the worker uses the definitions from hold_type_defs.
+    from wall_analysis import hold_type_defs
+
+    definitions = build_route_data(_typed_route())["hold_types"]["definitions"]
+
+    assert definitions == dict(hold_type_defs.HOLD_TYPE_DEFINITIONS)
+
+
+def test_route_data_one_typed_hold_is_enough_for_the_block():
+    route = _route()
+    route["holds"][2]["type"] = "volume"
+
+    data = build_route_data(route)
+
+    assert "hold_types" in data
+    assert data["holds"][2]["type"] == "volume"
+
+
+def test_route_data_without_types_is_exactly_as_before():
+    plain = build_route_data(_route())
+
+    assert set(plain) == PRE_5D_KEYS
+    assert "hold_types" not in plain
+    assert all("type" not in h and "type2" not in h for h in plain["holds"])
+    assert plain["holds"] == HOLD_LIST
+
+
+def test_route_data_types_do_not_change_distances_or_accuracy():
+    plain = build_route_data(_route())
+    typed = build_route_data(_typed_route())
+
+    assert set(typed) == set(plain) | {"hold_types"}
+    for key in plain:
+        if key != "holds":
+            assert typed[key] == plain[key]
+
+
+def test_route_data_types_sit_alongside_wall_angles():
+    angles = {"angles_deg": [24.5, None, 30.1], "angle_source": "sensor", "angle_margin_deg": 8}
+
+    data = build_route_data(_typed_route(**angles))
+
+    h7, h3, h5 = data["holds"]
+    assert (h7["type"], h7["type2"], h7["wall_angle_deg"]) == ("jug", "pinch", 24.5)
+    assert h3["type"] == "crimp" and "wall_angle_deg" not in h3
+    assert h5["wall_angle_deg"] == 30.1 and "type" not in h5
+    assert "wall_angle" in data and "hold_types" in data
+
+
+def test_route_data_types_sit_alongside_moves_and_positions():
+    route = _route_with_axes([(0.5, 0.9), (0.5, 0.4), (0.8, 0.4)])
+    route["holds"][1].update({"type": "sloper", "type2": "pinch"})
+
+    data = build_route_data(route)
+
+    assert data["holds"][1]["type"] == "sloper" and data["holds"][1]["type2"] == "pinch"
+    assert "position_from_start_cm" in data["holds"][1]
+    assert "moves" in data and "hold_types" in data
+
+
+def test_route_data_with_types_does_not_mutate_input_route():
+    route = _typed_route(angles_deg=[1.0, 2.0, 3.0], angle_source="sensor", angle_margin_deg=8)
+    before = json.dumps(route)
+
+    build_route_data(route)
+
+    assert json.dumps(route) == before
+
+
+def test_payload_carries_hold_types_to_the_prompt():
+    # AC 2: the picked holds' types reach the coaching prompt.
+    route = _typed_route()
+    content = build_coaching_payload(route)["messages"][0]["content"]
+
+    route_json = json.dumps(build_route_data(route))
+    assert content.endswith(route_json)
+    data = json.loads(content[content.index(route_json):])
+    assert [h.get("type") for h in data["holds"]] == ["jug", "crimp", None]
+    assert data["holds"][0]["type2"] == "pinch"
+    assert set(data["hold_types"]["definitions"]) == set(HOLD_TYPE_NAMES)
+
+
+def test_payload_with_types_survives_celery_json_round_trip():
+    route = _typed_route()
+
+    assert build_coaching_payload(json.loads(json.dumps(route))) == build_coaching_payload(route)
+

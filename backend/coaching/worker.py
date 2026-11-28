@@ -5,6 +5,8 @@ import os
 from celery import Celery
 import anthropic
 
+from wall_analysis.hold_type_defs import HOLD_TYPE_DEFINITIONS
+
 logger = logging.getLogger(__name__)
 
 #Defaults to localhost for running outside Docker; docker-compose sets REDIS_URL to the redis service
@@ -274,6 +276,11 @@ def build_route_data(route: dict) -> dict:
         item = {"id": h["id"], "class_name": h["class_name"], "x": h["x"], "y": h["y"]}
         if has_angles and angles[i] is not None:
             item["wall_angle_deg"] = angles[i]
+        #Hold type (#43), only when the classifier named it.
+        if h.get("type") is not None:
+            item["type"] = h["type"]
+            if h.get("type2") is not None:
+                item["type2"] = h["type2"]
         hold_data.append(item)
 
     wall_angle = None
@@ -316,6 +323,19 @@ def build_route_data(route: dict) -> dict:
     }
     if wall_angle is not None:
         data["wall_angle"] = wall_angle
+    ##43: explained only when at least one hold has a type, so a route without
+    #types gives the payload exactly as before.
+    if any("type" in item for item in hold_data):
+        data["hold_types"] = {
+            "guidance": (
+                "type is the hold's grip type, classified from the photo by a vision model, so it can "
+                "occasionally be wrong; type2 is a second type when the hold is both. Use the types to "
+                "say how to grip each hold and to shape the beta (e.g. crimps and slopers are harder to "
+                "hold than jugs; a macro can be gripped in several places). Holds without a type weren't "
+                "classified confidently - don't guess their type."
+            ),
+            "definitions": dict(HOLD_TYPE_DEFINITIONS),
+        }
 
     #Slice 15, only when the cached scale has the wall's directions (an older
     #scale gives the payload exactly as before).

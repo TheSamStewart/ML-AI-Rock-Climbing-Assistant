@@ -429,7 +429,9 @@ async def test_analysis_reads_both_keys_with_mget(client, cached_detection_id, m
     spy_mget.assert_called_once()
     args, kwargs = spy_mget.call_args
     flat = [k for a in args for k in (a if isinstance(a, (list, tuple)) else [a])]
-    assert set(flat) == {f"detections:{cached_detection_id}", f"scale:{cached_detection_id}"}
+    both = {f"detections:{cached_detection_id}", f"scale:{cached_detection_id}"}
+    # #43: the hold_types: key may ride along in the same round trip.
+    assert both <= set(flat) <= both | {f"hold_types:{cached_detection_id}"}
 
 
 # --- POST /analysis: bolt_spacing_cm ---

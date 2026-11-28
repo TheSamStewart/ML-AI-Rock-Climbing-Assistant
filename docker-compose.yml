@@ -20,6 +20,13 @@ services:
       - "8000:8000"
     environment:
       REDIS_URL: redis://redis:6379/0
+      # Hold type classification (#43) runs in the background after /detect
+      # and calls Claude, so the api needs the key too.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      # Off switch: set HOLD_TYPES_ENABLED=0 (or empty) in .env, then recreate
+      # the api so it re-reads .env: `docker compose up -d api` (a plain
+      # `docker compose restart` keeps the old value). Unset = on.
+      HOLD_TYPES_ENABLED: ${HOLD_TYPES_ENABLED-1}
     volumes:
       - ./backend:/app
     depends_on:
