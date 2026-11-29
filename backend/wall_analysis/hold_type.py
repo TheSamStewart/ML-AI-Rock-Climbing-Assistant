@@ -15,6 +15,7 @@ import asyncio
 import base64
 import io
 import json
+import logging
 import math
 import time
 import weakref
@@ -78,6 +79,18 @@ MIN_CALL_SECONDS = 3.0
 #(both passes), so a burst of uploads can't run into the API's rate limit.
 MAX_CONCURRENT_CALLS = 16
 
+#Retrying (slice 2). A sheet that failed with one of these can't succeed on a
+#second try, so it isn't sent again.
+NO_RETRY_STATUS = frozenset({400, 401, 403, 404, 413, 422})
+#Overload (429, 529, other 5xx) and connection errors wait before their retry:
+#the retry-after header if given, else RETRY_PAUSE_S, never more than
+#RETRY_PAUSE_MAX_S, and always leaving MIN_CALL_SECONDS of the retry's time.
+RETRY_PAUSE_S = 0.75
+RETRY_PAUSE_MAX_S = 2.0
+PAUSE_MARGIN_S = 0.1
+
+log = logging.getLogger(__name__)
+
 
 SYSTEM_PROMPT = (
     "You classify climbing holds on an indoor bouldering wall.\n\n"
@@ -121,7 +134,40 @@ ANSWER_SCHEMA = {
 class HoldTypeError(RuntimeError):
     """A classification call failed (API error, refusal, truncated or
     unparseable answer, time limit). classify() raises it only when every
-    hold is still untyped after the retry pass."""
+    hold is still untyped after the retry pass.
+
+    `retryable` is False for an error a second call can't fix (NO_RETRY_STATUS);
+    `pause_s` is how long to wait before retrying (overload, connection)."""
+
+    def __init__(self, message: str, *, retryable: bool = True, pause_s: float = 0.0):
+        super().__init__(message)
+        self.retryable = retryable
+        self.pause_s = pause_s
+
+
+def _retry_after(e: anthropic.APIStatusError) -> float | None:
+    try:
+        value = float(e.response.headers.get("retry-after"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _api_error(e: Exception) -> HoldTypeError:
+    """A failed call's exception as a HoldTypeError that says whether, and
+    after how long, the sheet should be retried."""
+    message = f"hold type call failed: {type(e).__name__}: {e}"
+    if isinstance(e, anthropic.APIStatusError):
+        status = e.status_code
+        if status in NO_RETRY_STATUS:
+            return HoldTypeError(message, retryable=False)
+        if status == 429 or status >= 500:
+            after = _retry_after(e)
+            return HoldTypeError(message, pause_s=min(RETRY_PAUSE_MAX_S, RETRY_PAUSE_S if after is None else after))
+        return HoldTypeError(message)
+    if isinstance(e, anthropic.APIConnectionError):  #includes APITimeoutError
+        return HoldTypeError(message, pause_s=RETRY_PAUSE_S)
+    return HoldTypeError(message)
 
 
 @dataclass
@@ -284,8 +330,9 @@ async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float)
         raise
     except Exception as e:
         #Anything else (an API error, a response missing a field): this
-        #sheet fails and goes to the retry pass; the other sheets carry on.
-        raise HoldTypeError(f"hold type call failed: {type(e).__name__}: {e}") from e
+        #sheet fails and, unless it can't succeed, goes to the retry pass;
+        #the other sheets carry on.
+        raise _api_error(e) from e
 
 
 async def _request(client, sheet: Sheet, ids: list[int], timeout: float):
@@ -318,12 +365,17 @@ async def _request(client, sheet: Sheet, ids: list[int], timeout: float):
     )
 
 
-async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float):
+async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float, pause_s: float = 0.0):
     """A call's result, or the HoldTypeError it failed with (time limit included).
-    `budget_s` counts from now and includes waiting for a call slot."""
-    deadline = asyncio.get_running_loop().time() + budget_s
+    `budget_s` counts from now and includes `pause_s` (a wait before the call,
+    for a retry after overload) and waiting for a call slot."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_s
     try:
-        return await asyncio.wait_for(_classify_sheet(client, sheet, ids, deadline), budget_s)
+        if pause_s > 0:
+            await asyncio.sleep(pause_s)
+        left = max(0.0, deadline - loop.time())
+        return await asyncio.wait_for(_classify_sheet(client, sheet, ids, deadline), left)
     except HoldTypeError as e:
         return e
     except TimeoutError:
@@ -332,20 +384,28 @@ async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float)
         return HoldTypeError(f"hold type sheet failed: {type(e).__name__}: {e}")
 
 
-async def _run_pass(client, jobs: list[tuple[Sheet, list[int]]], budget_s: float, by_id: dict[int, dict]) -> tuple[int, int]:
-    """Send each (sheet, ids) in parallel and fill `by_id` with the types
-    that came back. Returns the tokens used (input, output)."""
-    results = await asyncio.gather(*(_sheet_or_error(client, sh, ids, budget_s) for sh, ids in jobs))
+async def _run_pass(
+    client, jobs: list[tuple[Sheet, list[int], float]], budget_s: float, by_id: dict[int, dict], pass_name: str,
+) -> tuple[int, int, list[HoldTypeError | None]]:
+    """Send each (sheet, ids, pause_s) in parallel and fill `by_id` with the
+    types that came back. Returns the tokens used (input, output) and each
+    job's error (None if its call succeeded), in job order."""
+    results = await asyncio.gather(*(_sheet_or_error(client, sh, ids, budget_s, pause) for sh, ids, pause in jobs))
     tokens_in = tokens_out = 0
-    for result in results:
+    errors: list[HoldTypeError | None] = []
+    for (sheet, ids, _), result in zip(jobs, results):
         if isinstance(result, HoldTypeError):
+            log.warning("hold types: %s pass, sheet from id %s (%d holds) failed: %s",
+                        pass_name, ids[0] if ids else "-", len(ids), result)
+            errors.append(result)
             continue
+        errors.append(None)
         parsed, t_in, t_out = result
         #Only fill holds still untyped: a retry never overwrites a first-pass type.
         by_id.update({i: v for i, v in parsed.items() if by_id.get(i, {}).get("type") is None})
         tokens_in += t_in
         tokens_out += t_out
-    return tokens_in, tokens_out
+    return tokens_in, tokens_out, errors
 
 
 def _untyped(sheet: Sheet, by_id: dict[int, dict]) -> list[int]:
@@ -376,18 +436,33 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
 
     empty = {"type": None, "type2": None, "confidence": None}
     by_id: dict[int, dict] = {i: dict(empty) for sh in sheets for i in sh.ids}
-    input_tokens = output_tokens = 0
     first = _budget(SHEET_TIMEOUT_S)
-    if first > 0:
-        input_tokens, output_tokens = await _run_pass(client, [(sh, sh.ids) for sh in sheets], first, by_id)
+    if by_id and first <= 0:
+        #Its own message: no call failed, the photo was just too slow to cut up.
+        raise HoldTypeError(
+            f"building the hold type sheets used up the budget ({time.perf_counter() - started:.1f} s "
+            f"of {budget_s:g} s); no calls made"
+        )
+    input_tokens, output_tokens, first_errors = await _run_pass(
+        client, [(sh, sh.ids, 0.0) for sh in sheets], first, by_id, "first")
 
-    retry = [(sh, ids) for sh in sheets if (ids := _untyped(sh, by_id))]
     retry_budget = _budget(RETRY_TIMEOUT_S)
+    retry = []
+    for sh, error in zip(sheets, first_errors):
+        ids = _untyped(sh, by_id)
+        if not ids or (error is not None and not error.retryable):
+            continue
+        #The pause comes out of this sheet's retry time, never past the point
+        #where a call could still be made (with a margin: a pause that left
+        #exactly MIN_CALL_SECONDS would arrive a moment short and not be sent).
+        pause = min(error.pause_s if error else 0.0, RETRY_PAUSE_MAX_S,
+                    max(0.0, retry_budget - MIN_CALL_SECONDS - PAUSE_MARGIN_S))
+        retry.append((sh, ids, pause))
     #Not worth starting a retry that couldn't finish within the budget.
     if retry and retry_budget < MIN_CALL_SECONDS:
         retry = []
     if retry:
-        t_in, t_out = await _run_pass(client, retry, retry_budget, by_id)
+        t_in, t_out, _ = await _run_pass(client, retry, retry_budget, by_id, "retry")
         input_tokens += t_in
         output_tokens += t_out
 

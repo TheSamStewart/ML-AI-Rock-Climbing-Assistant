@@ -14,7 +14,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 6 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-0. Review the slice 1 follow-ups and `/checkpoint` (leave `backend/field_captures_scans.zip` out). Choose which of the final review's concerns to fix (newest entry).
+0. Next session: re-run the tests first (see "Not yet confirmed by a full-suite run" in the newest entry), then `/start-slice 2`.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions.
 2. Before slice 2: label the hold types on about 10 captures (sheets generated for you), and 2–3 of them twice, a few days apart.
 3. Before slice 3: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
@@ -123,6 +123,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - `hold_type.py`: the retry budget is worked out once; the order comment mentions the job budget.
 - `eval_hold_type.py`: `DEFAULT_BUDGET_S` 17 and `--budget` (0 = none).
 - Tests (Tester): 6 tests in `test_main_hold_types.py` (budget from `started_at`, clamping, `/detect` passes the record's `started_at`, the eval default equals the job budget) → the four files **511 passed**.
+- **Not yet confirmed by a full-suite run** (2026-11-29): the run after these fixes, which also covers the "Other" prompt change, was stopped when the laptop was turned off. Committed in `19f5db6` before it finished. **First thing next session, before `/start-slice 2`:** from `backend/`, run `uv run python -m pytest tests/test_hold_type.py tests/test_main_hold_types.py tests/test_worker.py tests/test_main.py -x`, then `uv run python -m pytest` (about 17 min). The last full run, before the final-review fixes, was 1119 passed, 1 skipped, 2 xfailed.
 
 **Final review's concerns** (most severe first; nothing blocking. Fixed above, except 3)
 1. **The new "Other" text reaches coaching and the labellers.** "Not for a hold that's just hard to tell: give that its most likely type" is an instruction to the classifier. But `HOLD_TYPE_DEFINITIONS` also goes into the coaching payload, where it contradicts "Holds without a type couldn't be classified - don't guess their type". It's also in the labelling table, which pushes labellers to guess. *Fix:* make the definition descriptive only, and keep the rule in `SYSTEM_PROMPT` and the "Low confidence" paragraph.

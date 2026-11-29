@@ -389,6 +389,10 @@ def _status_error(cls, status, headers=None):
     return cls(f"{status} error", response=httpx.Response(status, headers=headers, request=_REQUEST), body=None)
 
 
+# Slice 2: a first call failing with one of these isn't retried.
+NO_RETRY_STATUSES = (400, 401, 403, 404, 413, 422)
+
+
 # --- constants -----------------------------------------------------------------
 
 
@@ -1295,7 +1299,10 @@ async def test_classify_small_photo_whose_sheets_all_fail_raises_hold_type_error
 
     with pytest.raises(HoldTypeError):
         await classify(image, dets, client)
-    assert len(client.messages.calls) == 2 * len(build_sheets(image, dets))
+    # Slice 2: 400/401/403/404/413/422 can't succeed, so they aren't retried.
+    no_retry = isinstance(failure, anthropic.APIStatusError) and failure.status_code in NO_RETRY_STATUSES
+    per_sheet = 1 if no_retry else 2
+    assert len(client.messages.calls) == per_sheet * len(build_sheets(image, dets))
 
 
 @pytest.mark.anyio
@@ -1536,6 +1543,9 @@ async def test_classify_retry_request_timeout_is_the_smaller_of_request_timeout_
     n = len(build_sheets(image, dets))
     retry_s, request_s = 0.2 * (n - 1) + 0.45, 0.6
     _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=0.05, request_s=request_s, retry_s=retry_s, slots=1)
+    # Slice 2: connection errors pause RETRY_PAUSE_S before their retry; this
+    # test is about the request timeout, so the pause is turned off.
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
     failure = anthropic.APIConnectionError(request=_REQUEST)
     client = SheetClient(
         lambda attempt, sheet_ids, asked: failure if attempt == 1 else None, json.dumps(_answer_all(dets)), ids,
@@ -1826,3 +1836,455 @@ def test_other_definition_is_not_a_hidden_unsure():
     from wall_analysis import hold_type_defs
 
     assert "unclear" not in hold_type_defs.HOLD_TYPE_DEFINITIONS["other"].lower()
+
+
+# --- slice 2: which failures are retried, the pause, and failure logging ------------
+# Spec, "Retry pass" (slice 2, human 2026-11-29) and "Overall budget" (final
+# review concern 3).
+
+import logging  # noqa: E402
+
+HOLD_TYPE_LOGGER = "wall_analysis.hold_type"
+
+
+def test_retry_pause_constants():
+    assert hold_type.RETRY_PAUSE_S == 0.75
+    assert hold_type.RETRY_PAUSE_MAX_S == 2
+    assert hold_type.PAUSE_MARGIN_S == 0.1
+    assert hold_type.RETRY_PAUSE_S <= hold_type.RETRY_PAUSE_MAX_S
+
+
+_NO_RETRY_FAILURES = [
+    pytest.param(_status_error(anthropic.BadRequestError, 400), id="400"),
+    pytest.param(_status_error(anthropic.AuthenticationError, 401), id="401"),
+    pytest.param(_status_error(anthropic.PermissionDeniedError, 403), id="403"),
+    pytest.param(_status_error(anthropic.NotFoundError, 404), id="404"),
+    pytest.param(_status_error(anthropic.RequestTooLargeError, 413), id="413"),
+    pytest.param(_status_error(anthropic.UnprocessableEntityError, 422), id="422"),
+    # The rule is on status_code, not the subclass.
+    pytest.param(_status_error(anthropic.APIStatusError, 401), id="401-generic"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", _NO_RETRY_FAILURES)
+async def test_classify_errors_that_cant_succeed_are_not_retried(failure):
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_every_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    assert result["status"] == "done"
+    assert len(client.messages.calls) == len(sheets), "the failed sheet isn't sent again"
+    assert client.retry_calls == []
+    assert result["retried_sheets"] == 0
+    assert result["failed_sheets"] == 1
+    _assert_failed_sheets_are_untyped(result, image, dets, 1)
+    assert {t["id"] for t in result["types"] if t["type"] is None} == _sheet_of(sheets, target)
+
+
+@pytest.mark.anyio
+async def test_classify_non_retryable_and_retryable_sheets_together(monkeypatch):
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    image, dets, ids, sheets = _retry_setup()
+    dead, flaky = ids[0], ids[-1]
+    assert _sheet_of(sheets, dead) != _sheet_of(sheets, flaky)
+    auth = _status_error(anthropic.AuthenticationError, 401)
+    server = _status_error(anthropic.InternalServerError, 500)
+
+    def plan(attempt, sheet_ids, asked):
+        if dead in sheet_ids:
+            return auth
+        if flaky in sheet_ids and attempt == 1:
+            return server
+        return None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    assert len(client.messages.calls) == len(sheets) + 1
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 1
+    assert {t["id"] for t in result["types"] if t["type"] is None} == _sheet_of(sheets, dead)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [
+    pytest.param(_status_error(anthropic.ConflictError, 409), id="409"),
+    pytest.param(_status_error(anthropic.APIStatusError, 408), id="408"),
+    pytest.param(_status_error(anthropic.APIStatusError, 418), id="418"),
+    pytest.param(_status_error(anthropic.InternalServerError, 500), id="500"),
+    pytest.param(_status_error(anthropic.OverloadedError, 529), id="529"),
+])
+async def test_classify_other_status_codes_are_still_retried(monkeypatch, failure):
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_first_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    assert result["retried_sheets"] == 1
+    assert result["failed_sheets"] == 0
+    assert result["types"] == _expected_types(dets)
+
+
+# ---- the pause before a retry --------------------------------------------------
+
+
+async def _retry_gap(monkeypatch, failure, pause_s=0.3, pause_max_s=0.6, retry_s=3.0, min_call_s=0.05):
+    """One sheet fails its first call with `failure`; the rest answer at once.
+    Returns (gap, result, client): gap is the time from the last first-pass
+    call to that sheet's retry call, i.e. about the pause."""
+    _tight_limits(monkeypatch, sheet_s=3.0, min_call_s=min_call_s, retry_s=retry_s, slots=64)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", pause_s)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_MAX_S", pause_max_s)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_first_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    times = client.messages.call_times
+    n = len(sheets)
+    assert len(times) == n + 1, "one retry call"
+    return times[n] - max(times[:n]), result, client
+
+
+_PAUSED_FAILURES = [
+    pytest.param(anthropic.APIConnectionError(request=_REQUEST), id="connection"),
+    pytest.param(anthropic.APITimeoutError(request=_REQUEST), id="timeout"),
+    pytest.param(_status_error(anthropic.RateLimitError, 429), id="429"),
+    pytest.param(_status_error(anthropic.OverloadedError, 529), id="529"),
+    pytest.param(_status_error(anthropic.InternalServerError, 500), id="500"),
+    pytest.param(_status_error(anthropic.ServiceUnavailableError, 503), id="503"),
+    pytest.param(_status_error(anthropic.APIStatusError, 502), id="502-generic"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", _PAUSED_FAILURES)
+async def test_classify_overload_and_connection_errors_wait_the_default_pause(monkeypatch, failure):
+    gap, result, _ = await _retry_gap(monkeypatch, failure, pause_s=0.3, pause_max_s=0.6)
+    assert 0.25 <= gap <= 0.3 + 0.35, f"waited {gap:.3f}s, expected about RETRY_PAUSE_S (0.3)"
+    assert result["failed_sheets"] == 0 and result["retried_sheets"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status, cls", [(429, anthropic.RateLimitError), (529, anthropic.OverloadedError),
+                                         (503, anthropic.ServiceUnavailableError)])
+async def test_classify_retry_after_header_sets_the_pause(monkeypatch, status, cls):
+    failure = _status_error(cls, status, {"retry-after": "0.5"})
+    gap, result, _ = await _retry_gap(monkeypatch, failure, pause_s=0.05, pause_max_s=1.5)
+    assert 0.45 <= gap <= 0.5 + 0.35, f"waited {gap:.3f}s, expected about retry-after (0.5)"
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_retry_after_is_capped_at_the_max_pause(monkeypatch):
+    failure = _status_error(anthropic.RateLimitError, 429, {"retry-after": "30"})
+    gap, result, _ = await _retry_gap(monkeypatch, failure, pause_s=0.05, pause_max_s=0.4, retry_s=3.0)
+    assert 0.35 <= gap <= 0.4 + 0.35, f"waited {gap:.3f}s, expected RETRY_PAUSE_MAX_S (0.4)"
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_default_pause_is_capped_at_the_max_pause(monkeypatch):
+    gap, _, _ = await _retry_gap(monkeypatch, anthropic.APIConnectionError(request=_REQUEST),
+                                 pause_s=1.0, pause_max_s=0.3)
+    assert 0.25 <= gap <= 0.3 + 0.35, gap
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ["soon", "", "-5", "nan", "inf"])
+async def test_classify_invalid_retry_after_uses_the_default_pause(monkeypatch, value):
+    failure = _status_error(anthropic.RateLimitError, 429, {"retry-after": value})
+    gap, result, _ = await _retry_gap(monkeypatch, failure, pause_s=0.3, pause_max_s=0.6)
+    assert 0.25 <= gap <= 0.3 + 0.35, f"retry-after {value!r}: waited {gap:.3f}s, expected the default 0.3"
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_pause_leaves_min_call_seconds_of_the_retry_time(monkeypatch):
+    # retry window 1.0 s, MIN_CALL 0.7 s, PAUSE_MARGIN 0.1 s: the 2 s
+    # retry-after (within the 2 s cap) is cut to at most 0.2 s, so the retry
+    # is still sent, with at least MIN_CALL_SECONDS left, and succeeds.
+    monkeypatch.setattr(hold_type, "PAUSE_MARGIN_S", 0.1)
+    failure = _status_error(anthropic.RateLimitError, 429, {"retry-after": "2"})
+    gap, result, client = await _retry_gap(monkeypatch, failure, pause_s=0.05, pause_max_s=2.0,
+                                           retry_s=1.0, min_call_s=0.7)
+    assert gap <= 0.2 + 0.15, f"waited {gap:.3f}s; at most retry time - MIN_CALL - margin (0.2) expected"
+    assert result["failed_sheets"] == 0
+    assert result["retried_sheets"] == 1
+    [retry] = client.retry_calls
+    assert _timeout_seconds(retry.get("timeout")) >= 0.7, "the retry had at least MIN_CALL_SECONDS left"
+
+
+@pytest.mark.anyio
+async def test_classify_default_pause_also_leaves_min_call_seconds(monkeypatch):
+    # Both caps apply to the default pause: a 0.9 s default in a 1.0 s window
+    # with MIN_CALL 0.5 + margin 0.1 waits at most 0.4 s and is still sent.
+    monkeypatch.setattr(hold_type, "PAUSE_MARGIN_S", 0.1)
+    gap, result, client = await _retry_gap(monkeypatch, anthropic.APIConnectionError(request=_REQUEST),
+                                           pause_s=0.9, pause_max_s=2.0, retry_s=1.0, min_call_s=0.5)
+    assert gap <= 0.4 + 0.15, gap
+    assert result["failed_sheets"] == 0
+    [retry] = client.retry_calls
+    assert _timeout_seconds(retry.get("timeout")) >= 0.5
+
+
+@pytest.mark.anyio
+async def test_classify_pause_counts_within_the_retry_time(monkeypatch):
+    # The retry waits 0.5 s (retry-after) and then hangs. The sheet still ends
+    # at RETRY_TIMEOUT_S (1.0 s) from the start of the retry pass, not 1.5 s,
+    # and the retry's request timeout is no more than what's left after the wait.
+    _tight_limits(monkeypatch, sheet_s=3.0, min_call_s=0.2, retry_s=1.0, slots=64)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0.05)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_MAX_S", 2.0)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    failure = _status_error(anthropic.RateLimitError, 429, {"retry-after": "0.5"})
+
+    def plan(attempt, sheet_ids, asked):
+        if target in sheet_ids:
+            return failure if attempt == 1 else HANG
+        return None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    times = client.messages.call_times
+    n = len(sheets)
+    retry_pass_start = max(times[:n])
+    assert len(times) == n + 1
+    assert times[n] - retry_pass_start >= 0.45, "the retry waited for retry-after"
+    assert elapsed <= (retry_pass_start - start) + 1.0 + 0.4, f"{elapsed:.2f}s: the wait went on top of the retry time"
+    [retry] = client.retry_calls
+    assert _timeout_seconds(retry.get("timeout")) <= 1.0 - 0.45 + 0.15
+    assert result["failed_sheets"] == 1
+
+
+@pytest.mark.anyio
+async def test_classify_pause_counts_within_the_budget(monkeypatch):
+    # Budget-limited retry: the wait never pushes classify past budget_s.
+    _tight_limits(monkeypatch, sheet_s=3.0, min_call_s=0.2, retry_s=3.0, slots=64)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0.05)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_MAX_S", 2.0)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    failure = _status_error(anthropic.RateLimitError, 429, {"retry-after": "2"})
+
+    def plan(attempt, sheet_ids, asked):
+        if target in sheet_ids:
+            return failure if attempt == 1 else HANG
+        return None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+    budget = 2.0
+    start = time.perf_counter()
+    result = await asyncio.wait_for(classify(image, dets, client, budget_s=budget), timeout=30)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed <= budget + 0.5, f"{elapsed:.2f}s for a {budget}s budget"
+    assert result["failed_sheets"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [
+    pytest.param(_text_response("", stop_reason="refusal"), id="refusal"),
+    pytest.param(_text_response("not json"), id="invalid-json"),
+    pytest.param(KeyError("boom"), id="KeyError"),
+    pytest.param(TypeError("Could not resolve authentication method"), id="no-credentials"),
+    pytest.param(_status_error(anthropic.ConflictError, 409), id="409"),
+    pytest.param(_status_error(anthropic.APIStatusError, 408), id="408"),
+])
+async def test_classify_other_failures_retry_with_no_wait(monkeypatch, failure):
+    # With a 1 s default pause, any wait would be obvious.
+    gap, result, _ = await _retry_gap(monkeypatch, failure, pause_s=1.0, pause_max_s=1.0)
+    assert gap < 0.2, f"waited {gap:.3f}s before retrying {failure!r}"
+    assert result["failed_sheets"] == 0
+
+
+@pytest.mark.anyio
+async def test_classify_untyped_holds_from_a_good_answer_retry_with_no_wait(monkeypatch):
+    # The answer leaves holds out: no failed call, so no pause.
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 1.0)
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_MAX_S", 1.0)
+    image, dets, ids, sheets = _retry_setup()
+    left_out = ids[37]
+    first = json.dumps(_answer_all(dets, leave_out={left_out}))
+    good = json.dumps(_answer_all(dets))
+    client = SheetClient(lambda attempt, sheet_ids, asked: None, first, ids, retry_text=good)
+
+    result = await asyncio.wait_for(classify(image, dets, client), timeout=30)
+
+    times = client.messages.call_times
+    n = len(sheets)
+    assert len(times) == n + 1
+    assert times[n] - max(times[:n]) < 0.2
+    assert result["types"] == _expected_types(dets)
+
+
+# ---- failure logging -------------------------------------------------------------
+
+
+def _warnings(caplog):
+    return [r for r in caplog.records if r.name == HOLD_TYPE_LOGGER and r.levelno == logging.WARNING]
+
+
+@pytest.mark.anyio
+async def test_classify_logs_nothing_when_every_sheet_succeeds(caplog):
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    client = SheetClient(lambda a, s, q: None, json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    assert _warnings(caplog) == []
+
+
+def _first_id(image, dets, target):
+    [sheet] = [s for s in build_sheets(image, dets) if target in _field(s, "ids")]
+    return list(_field(sheet, "ids"))[0]
+
+
+@pytest.mark.anyio
+async def test_classify_logs_one_warning_per_failed_call_naming_the_pass(monkeypatch, caplog):
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    failure = anthropic.APIConnectionError(request=_REQUEST)
+    client = SheetClient(_fail_every_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    warnings = [r.getMessage() for r in _warnings(caplog)]
+    assert len(warnings) == 2, warnings
+    first_id = str(_first_id(image, dets, target))
+    retry_msgs = [m for m in warnings if re.search(r"\bretry\b", m, re.I)]
+    first_msgs = [m for m in warnings if re.search(r"\bfirst\b", m, re.I) and m not in retry_msgs]
+    assert len(retry_msgs) == 1 and len(first_msgs) == 1, warnings
+    for m in warnings:
+        assert re.search(rf"\b{first_id}\b", m), f"sheet's first id {first_id} not in {m!r}"
+        assert "APIConnectionError" in m or "onnection" in m, f"error not named in {m!r}"
+    # The number of holds sent: the whole sheet in both calls (every hold of a
+    # failed sheet is untyped, so the retry sends them all).
+    n_sent = len(_sheet_of(sheets, target))
+    for m in warnings:
+        assert re.search(rf"(?<!\d){n_sent}(?!\d)", m), f"hold count {n_sent} not in {m!r}"
+
+
+@pytest.mark.anyio
+async def test_classify_logs_only_the_first_pass_when_the_retry_succeeds(monkeypatch, caplog):
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    client = SheetClient(_fail_first_attempt_of([target], KeyError("boom")), json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    [m] = [r.getMessage() for r in _warnings(caplog)]
+    assert re.search(r"\bfirst\b", m, re.I) and not re.search(r"\bretry\b", m, re.I), m
+    assert re.search(rf"\b{_first_id(image, dets, target)}\b", m)
+    assert "KeyError" in m or "boom" in m
+
+
+@pytest.mark.anyio
+async def test_classify_logs_one_warning_for_a_sheet_that_isnt_retried(caplog):
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    failure = _status_error(anthropic.AuthenticationError, 401)
+    client = SheetClient(_fail_every_attempt_of([target], failure), json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    [m] = [r.getMessage() for r in _warnings(caplog)]
+    assert re.search(r"\bfirst\b", m, re.I), m
+
+
+@pytest.mark.anyio
+async def test_classify_logs_one_warning_per_failed_sheet(monkeypatch, caplog):
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    targets = [ids[0], ids[-1]]
+    assert _sheet_of(sheets, targets[0]) != _sheet_of(sheets, targets[1])
+    client = SheetClient(_fail_first_attempt_of(targets, _text_response("not json")),
+                         json.dumps(_answer_all(dets)), ids)
+
+    await classify(image, dets, client)
+
+    warnings = [r.getMessage() for r in _warnings(caplog)]
+    assert len(warnings) == 2, warnings
+    for t in targets:
+        fid = _first_id(image, dets, t)
+        assert sum(bool(re.search(rf"\b{fid}\b", m)) for m in warnings) == 1
+
+
+# ---- the budget used up by building the sheets ------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_classify_budget_used_up_by_building_says_so(monkeypatch):
+    _tight_limits(monkeypatch, sheet_s=5.0, min_call_s=0.05, retry_s=5.0)
+    image = _photo((2000, 1500))
+    dets = _grid(250)
+    used = _slow_build_sheets(monkeypatch, 0.8)
+    client = _ok_client(dets)
+
+    with pytest.raises(HoldTypeError) as excinfo:
+        await asyncio.wait_for(classify(image, dets, client, budget_s=0.5), timeout=30)
+
+    _assert_used(used)
+    assert client.messages.calls == []
+    message = str(excinfo.value)
+    low = message.lower()
+    assert "build" in low and "budget" in low, message
+    assert "every hold type sheet failed" not in low, message
+    numbers = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", message)]
+    assert any(abs(x - 0.5) < 1e-9 for x in numbers), f"budget 0.5 not in {message!r}"
+    assert any(0.75 <= x <= 3.0 for x in numbers), f"build seconds (~0.8) not in {message!r}"
+
+
+@pytest.mark.anyio
+async def test_classify_failing_sheets_within_the_budget_keep_the_old_message(monkeypatch):
+    # Only a used-up budget gets the build message; sheets that all fail get
+    # the usual error, not one about building.
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    image = _photo()
+    dets = _grid(10)
+    client = _client_failing_calls(dets, EVERY_CALL, KeyError("boom"))
+
+    with pytest.raises(HoldTypeError) as excinfo:
+        await classify(image, dets, client, budget_s=30)
+    assert "budget" not in str(excinfo.value).lower(), str(excinfo.value)
+
+
+@pytest.mark.anyio
+async def test_classify_retry_warning_counts_only_the_holds_sent(monkeypatch, caplog):
+    # The first answer leaves out two ids of one sheet (no failed call, no
+    # warning); their retry fails, and its warning gives 2 holds sent.
+    monkeypatch.setattr(hold_type, "RETRY_PAUSE_S", 0)
+    caplog.set_level(logging.DEBUG, logger=HOLD_TYPE_LOGGER)
+    image, dets, ids, sheets = _retry_setup()
+    sheet = sorted(_sheet_of(sheets, ids[37]))
+    left_out = set(sheet[:2])
+    assert len(sheet) != 2
+    first_text = json.dumps(_answer_all(dets, leave_out=left_out))
+
+    def plan(attempt, sheet_ids, asked):
+        return KeyError("boom") if attempt > 1 else None
+
+    client = SheetClient(plan, first_text, ids)
+    await classify(image, dets, client)
+
+    [m] = [r.getMessage() for r in _warnings(caplog)]
+    assert re.search(r"\bretry\b", m, re.I), m
+    assert re.search(r"\b2\b", m), f"2 holds sent, not in {m!r}"
+    assert not re.search(rf"\b{len(sheet)}\b", m), f"the whole sheet's count in {m!r}"

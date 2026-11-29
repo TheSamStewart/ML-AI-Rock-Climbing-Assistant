@@ -83,9 +83,16 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
   - The retry's answer fills in only the untyped ids. Holds that got a type in the first pass keep it.
   - A hold still untyped after the retry pass gets `type`, `type2` and `confidence` all `None`. The other holds keep their types.
   - No retry pass happens if nothing is untyped, so the normal case makes no extra calls.
+  - **Errors that can't succeed aren't retried** (slice 2, human 2026-11-29). A sheet whose first call failed with HTTP **400, 401, 403, 404, 413 or 422** (`anthropic.APIStatusError` with that `status_code`) is not sent again. Its holds stay untyped, and it counts in `failed_sheets` but not in `retried_sheets`. Every other failure is retried as before, including refusals, other 4xx/5xx codes, connection errors and exceptions that aren't API errors.
+  - **A pause before retrying overload and connection errors** (slice 2, human 2026-11-29). A sheet whose first call failed with **429, 529 or any 5xx**, or with `anthropic.APIConnectionError` (which includes `APITimeoutError`), waits before its retry call:
+    - The wait is the `retry-after` header in seconds when present and valid, otherwise `RETRY_PAUSE_S` (**0.75 s**). It's capped at `RETRY_PAUSE_MAX_S` (**2 s**).
+    - It's also capped so that `MIN_CALL_SECONDS` plus `PAUSE_MARGIN_S` (**0.1 s**) of the sheet's retry time is still left, so the retry is still sent. Both caps apply to the default pause too.
+    - The wait counts against that sheet's `RETRY_TIMEOUT_S` and the overall budget, never on top of them.
+    - Other failures are retried with no wait.
+  - **Each sheet's failure is logged** (slice 2, human 2026-11-29): one `WARNING` on the `wall_analysis.hold_type` logger per failed call. It names the pass (`first` or `retry`), the sheet's first id, the number of holds sent, and the error. Nothing is logged for a sheet that succeeds.
 
   **Overall budget** (review of the follow-ups, human 2026-11-29): `classify(image, detections, client, budget_s=None)`. When `budget_s` is given, it bounds the whole call from when `classify` starts, building the sheets included:
-  - the first pass gets the smaller of `SHEET_TIMEOUT_S` and what's left of the budget (if nothing is left, no call is made)
+  - the first pass gets the smaller of `SHEET_TIMEOUT_S` and what's left of the budget. If nothing is left after building the sheets, no call is made, and `classify` raises `HoldTypeError` with a message saying that **building the sheets used up the budget**, with the seconds taken and the budget, instead of "every hold type sheet failed" (slice 2, final review concern 3).
   - the retry pass gets the smaller of `RETRY_TIMEOUT_S` and what's left, and is skipped (its holds stay untyped, no calls) when that's under `MIN_CALL_SECONDS`
   - `budget_s=None` behaves as before.
   
@@ -146,6 +153,78 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
 - When at least one hold has a type, the data gets a `"hold_types"` block: a `guidance` string, plus `definitions`, which maps each type to its one-line identification from `docs/hold_types.md`.
 - With no types, the output is exactly as before.
 
+### Contracts (for the Tester): slice 2, labelling
+**`accuracy_checks/label_hold_types.py`** (dev only). It's a local labelling page served by Python's standard-library HTTP server on `127.0.0.1` (no new dependencies). The human labels one hold at a time with the keyboard.
+- **Two passes:**
+  - **Pass 1** is pre-filled with Haiku's answers, and the human corrects them. It writes `field_captures/<capture>/hold_types.json`.
+  - **Pass 2** is blind: the page is sent no pre-fill. It writes `hold_types_2.json`.
+  - Saving one pass never changes the other pass's file.
+- **The label file:**
+  ```json
+  {"capture": "<folder name>", "pass": 1, "prefilled": true, "prefill_model": "claude-haiku-5-5",
+   "updated_at": "<ISO 8601 UTC>", "complete": false,
+   "holds": {"<id>": {"type": null, "type2": null, "flag": null, "prefill": "jug"}}}
+  ```
+  - `holds` has one key per `HOLD` / `VOLUME` detection id in `capture.json` (ids as strings), and no others. A hold not yet labelled has `type`, `type2` and `flag` all `null`.
+  - `type` is one of `HOLD_TYPES` or `null`. `type2` is one of `HOLD_TYPES` other than `type`, or `null`. `type2` is `null` whenever `type` is.
+  - `flag` is `null`, `"unclear"` (the human can't tell from the photo) or `"not_a_hold"` (a detection error). A flagged hold has `type` and `type2` `null`. Flagged holds are left out of accuracy and counted separately.
+  - `prefill` is Haiku's `type` as shown in pass 1, kept so the eval can count how often the human changed it. In pass 2 it's always `null`, and `prefilled` is `false`.
+  - `complete` is `true` when every hold has a `type` or a `flag`.
+  - The pre-fill is copied into the file's `prefill` fields when the file is created, with `type` left `null`. The page shows the pre-fill as a suggestion, and `type` is set only when the human confirms it (Enter) or picks a type. Reopening a capture resumes from the file.
+- `PASS_FILES = {1: "hold_types.json", 2: "hold_types_2.json"}`.
+- `validate_holds(holds: dict, ids: list[int]) -> dict` normalises the page's answers to `{"<id>": {"type", "type2", "flag"}}`. There's no `prefill` key: the server keeps its own copy of the pre-fill, so the page can't change it.
+  - Missing ids come back unlabelled, and so do missing keys in an entry: `{"type": "jug"}` gives `type2` and `flag` `null`.
+  - Keys may be ints or strings.
+  - It raises `ValueError` for:
+    - an id not in `ids`
+    - a `type` or `type2` not in `HOLD_TYPES`, or a `type2` equal to `type` or set without a `type`
+    - an unknown `flag`, or a flag together with a type
+- `load_prefill(result_path, ids) -> dict[int, str | None]` reads an `eval_hold_type` `result.json`. It always returns a dict with every id in `ids`, and never raises. A type not in `HOLD_TYPES`, a missing id, or a missing, unreadable or wrongly shaped file maps that id (or every id) to `None`.
+- **The server** (answers to the Tester's questions, 2026-11-29):
+  - `capture_folders(root: Path) -> dict[str, Path]` maps each folder name in `root` that has a `capture.json` to its path. This dict is the only set of capture names the server accepts.
+  - `make_handler(captures: dict[str, Path], prefill_dir: Path, cache_dir: Path)` returns a handler class for `http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)`.
+    - `prefill_dir/<capture>/result.json` is where pass 1's pre-fill comes from.
+    - `cache_dir` holds the generated crops.
+  - `GET /api/capture/<name>?pass=1|2` creates the pass's label file if it's missing, and returns `{"file": <the label file>, "ids": [...], "boxes": {"<id>": [x0, y0, x1, y1]}, "classes": {...}, "types": [...], "definitions": {...}, "macro_vs_volume": str}`. In pass 2, every `prefill` in `file` is `null`.
+  - `POST /api/save/<name>?pass=1|2` with the body `{"holds": {...}}` (as for `validate_holds`):
+    - On success it writes the file and returns 200 with `{"done", "total", "complete"}`. `done` counts holds with a type or a flag.
+    - Invalid answers return 400 and leave the file unchanged.
+    - A save before the file exists returns 409.
+  - An unknown capture, a pass other than 1 or 2, or a path like `../x` returns 404.
+  - `GET /api/captures` returns `{"captures": [{"name", "holds", "pass1", "pass2", "suggested_pass2", "has_prefill"}]}`. `pass1` and `pass2` are `null` when that file doesn't exist, and otherwise `{"done", "total", "complete"}`.
+- **Saving:** every answer is saved at once, so closing the page loses nothing. The file is written atomically (a temp file, then a replace).
+
+### Contracts (for the Tester): slice 2, scoring
+**`accuracy_checks/hold_type_metrics.py`** (pure functions):
+- `truth_from_labels(label_file: dict) -> (truth, other)`
+  - `truth` is `{int id: (type, type2)}` for each hold with a `type` in `HOLD_TYPES`. A `type2` that isn't in the list, or that equals `type`, becomes `None`.
+  - `other` is a `Counter` of the holds left out: `"unclear"`, `"not_a_hold"` and `"unlabelled"`.
+- `predictions_from_result(result: dict) -> {int id: {"type", "confidence"}}`, from a `classify()` result. A type not in `HOLD_TYPES` becomes `None`.
+- `score(truth, pred) -> dict` covers only the holds in `truth`:
+  - **`accuracy`** (the headline): a prediction is correct when it equals the human's `type` **or** `type2`. **`accuracy_strict`**: it must equal `type`.
+  - A missing prediction, or a `None` type, counts as wrong and lowers **`coverage`** (the share of holds with a predicted type).
+  - **`other_rate`**: the share of holds predicted `other`.
+  - **`per_class`**: for each type that appears in the human labels or the predictions, `{precision, recall, f1, support, predicted}`. **`macro_f1`** is the mean F1 over those types.
+    - These use the human type the prediction matched. A prediction of the human's `type2` counts as a hit on `type2`; a prediction that matched neither counts against `type`.
+    - Precision is `None` when the type was never predicted, and recall is `None` when it never occurs in the labels. When either is missing, F1 is 0.
+  - **`confusion`**: `{human type the prediction matched (as in per_class): {predicted type or "?": count}}`. A `type2` that's never matched doesn't appear, and gets no `per_class` row.
+  - **`bands`**: accuracy by confidence (lenient, as `accuracy`), `{band: {"n", "accuracy"}}`. The bands are `0-0.5`, `0.5-0.8` and `0.8-1` (low end included). A missing confidence, or no prediction, goes in `"none"`. Only bands with at least one hold appear.
+  - `accuracy`, `coverage` and `other_rate` are `None` when `truth` is empty.
+- `agreement(a: {id: type or None}, b: {id: type or None}) -> {"n", "agree", "rate"}` covers the ids whose type isn't `None` in both. `rate` is `None` when there are none. Ids in only one of the two are ignored.
+
+**`accuracy_checks/eval_hold_type.py`:**
+- `--config`:
+  - `haiku-sheets`: production `classify`, the default
+  - `haiku-crops`: Haiku 5.5, one 400 px crop per hold, 15 per call
+  - `sonnet-crops`: Sonnet 5.5, with the same crops; it uses `thinking: {"type": "between_tools"}`, because Sonnet 5.5 rejects `disabled`
+- Each config saves to its own temp folder.
+- `--score-only` re-scores saved answers with no API calls.
+- `--compare DIR` reports run-to-run agreement.
+- After each run, the eval prints:
+  - the score against pass 1
+  - how often the human kept Haiku's pre-fill
+  - where pass 2 exists: the score against the blind pass 2, the human's agreement between pass 1 and pass 2, and the model's accuracy against each pass on those captures (the anchoring check)
+
 ## Acceptance criteria
 1. **Every hold gets a type.** Each `HOLD` and `VOLUME` detection on a photo gets a type, in the first pass within **5 s** (p90) of `/detect` returning (human, 2026-11-28). The retry pass, when it's needed, adds at most `RETRY_TIMEOUT_S` (6 s).
 2. **Types reach coaching.** The picked holds' types are in the worker payload and the prompt. `COACHING_OUTPUT_SCHEMA` and `api/getClimbAnalysis.tsx` stay in sync.
@@ -161,7 +240,7 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
 8. The full test suite passes.
 
 ## Reference data
-- **Eval:** `backend/field_captures/*/` (15 captures with full photos and detections). The human's labels will go in `backend/field_captures/<capture>/hold_types.json`. The format is set in slice 2.
+- **Eval:** `backend/field_captures/*/` (15 captures with full photos and detections). The human's labels go in `backend/field_captures/<capture>/hold_types.json`, and the blind second labelling in `hold_types_2.json`. The format is in "Contracts: slice 2, labelling".
 - **Plan 4b training data** (licences to be confirmed in a browser; automated fetches of these pages were refused, 2026-11-28):
   - [Rock climbing, University of Maine](https://universe.roboflow.com/university-of-maine/rock-climbing): Crimp, Edges, Foothold, Jug, Pinch, Pocket, Sloper; MIT according to its image metadata.
   - [Climbing Replica Test](https://universe.roboflow.com/loboflow-go1lj/climbing-replica-test): about 3,100 images, crimp / jug / pinch / pocket / sloper; licence unknown.
@@ -177,7 +256,7 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
 | 3 | **Plan 4b: train the local classifier.** A dataset script turns the Roboflow / Kaggle boxes into crops with our label map. A Colab notebook trains the candidates (see Decisions: classifier models). Each is scored by the slice-2 eval | Each candidate's AC 3 numbers on the same labels. Weights stored where the backend can load them (`models/`, gitignored like `best.pt`) |
 | 4 | **The local classifier in the backend,** behind the same interface as Plan 3 (a setting chooses `vlm` / `local` / `local+vlm`). Fine-tune on our own labelled holds and on the corrected Plan 3 labels. Try the **appearance-reuse candidate** (nearest neighbour over holds already classified; see Decisions). Choose between them or combine them using the eval | One configuration chosen on AC 1, 3 and 4. Latency on CPU measured |
 | 5 | **App:** poll `/hold-types`, and show each hold's type on the photo (a label or icon per hold, "?" when unsure) | AC 5 |
-| 6 | **Coaching check and docs.** The coaching comparison (AC 7), then `architecture.md`, `decisions.md` and `testing.md` | AC 7. Issue done |
+| 6 | **Coaching check and docs.** The coaching comparison (AC 7), then `architecture.md`, `decisions.md` and `testing.md`. **Remove the labelling tool** (see Decisions → "Slice 2 labelling") | AC 7. The labelling tool is gone. Issue done |
 
 If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Roboflow dataset (see Goal). If Plan 3 already meets the target cheaply, slice 4 may be cut to a recorded decision.
 
@@ -267,3 +346,24 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - **DINOv2 ViT-S/14, frozen, plus a linear classifier:** the strongest choice on small datasets and the most robust to a change of gym. Loading it needs `torch.hub` (no new pip package; it downloads code from GitHub) or `timm` (a new dependency): to ask.
   - **Possibly later, a fine-tuned ConvNeXt-Tiny or EfficientNetV2 via `timm`,** if there's enough labelled data (new dependency: to ask).
   - Not recommended: CLIP / SigLIP zero-shot (weak on fine-grained classes), and multi-class YOLO detection (see above).
+- **Slice 2 labelling** (human, 2026-11-29):
+  - **A local click-to-label page** (option C). The human presses a key per hold. Rejected: sheets plus a hand-typed JSON (option A as first proposed), and all-blind labelling (option B: 3–4 times slower).
+  - **All 15 field captures** (713 holds): "use whatever you can find in the project". The 7 volume scans in `field_captures_scans.zip` have no detection lists, so they aren't used.
+  - **Pass 1 is pre-filled with Haiku's answers.** They come from the run of 2026-11-29 with the current prompt and the 17 s budget: p90 4.50 s, 0.098p mean, 100% coverage, no retries. The human corrects them.
+  - **Pass 2 is blind** (agent's recommendation, accepted): about 3 captures, a few days later. Suggested: 173154, 174106 (no volumes) and 174447 (the busiest). Comparing the passes gives the human's agreement with themselves and shows whether the pre-fill swayed pass 1.
+  - **"Can't tell" and "not a hold" flags** (agent's choice): left out of accuracy and reported separately.
+  - **Spend approved:** the eval runs, including Sonnet with one crop per hold (about 50p–£1.50 in total).
+  - **The labelling tool is temporary** (human, 2026-11-29). Remove it once it's no longer needed: at the latest in slice 6, or earlier, once both passes are done and slice 4 needs no more labels. Remove:
+    - `backend/accuracy_checks/label_hold_types.py`
+    - its tests (`backend/tests/test_label_hold_types.py`)
+    - its crop cache, `%TEMP%/label_hold_types/`
+
+    The label files (`field_captures/*/hold_types*.json`) **stay**: they're the eval set.
+  - **The labelling tool's tests were trimmed** (human, 2026-11-29). They went from 129 cases to 5 tests (12 cases), keeping only what protects the labels:
+    - a save writes the file, and `complete` flips
+    - an invalid save is refused and leaves the file unchanged
+    - the two passes never change each other's file
+    - reopening resumes from the file
+    - pass 2 is blind
+
+    A temporary dev tool doesn't need more.
