@@ -1,9 +1,9 @@
 # Overhaul linting for frontend and backend (#58)
 
-Branch `claude/gifted-curie-rq646n` (cloud session; the human approved this name in place of `chore/58-linting`) · Milestone `v0.2` (not yet in `milestone.md`, see Needs from the human in `handover.md`) · GitHub issue #58
+Branch `claude/gifted-curie-rq646n` (cloud session; the human approved this name in place of `chore/58-linting`) · Not part of a milestone (repo tooling; the folder sits under `v0.2/` only because that's the current one) · GitHub issue #58
 
 ## Goal
-Lint both halves of the project automatically on every pull request, fix what can be fixed mechanically, and hand anything left over to a Claude agent that proposes the fix in a separate PR. Infrastructure issue: no milestone criterion of its own.
+Lint both halves of the project automatically on every pull request, fix what can be fixed mechanically, and hand anything left over to a Claude agent that proposes the fix in a separate PR. Repo tooling, not a milestone criterion. The user-facing documentation is `docs/Linting.md`.
 
 ## Inputs
 - A pull request (opened, updated or reopened) on this repo, or a push to `main`.

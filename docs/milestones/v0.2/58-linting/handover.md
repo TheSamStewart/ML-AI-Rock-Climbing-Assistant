@@ -8,12 +8,16 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 |---|---|---|
 | 1 | Ruff + ESLint config; fix every existing problem | ✅ Done 2026-11-30 |
 | 2 | `lint.yml`: lint, auto-fix patch, Claude fix-up, fix-up PR | ✅ Done 2026-11-30 (Claude step unverified: no API key yet) |
-| 3 | Test PR; `docs/Linting.md`; held docs | ✅ Done 2026-11-30 (fix-up PR creation blocked by a repo setting) |
+| 3 | Test PR; `docs/Linting.md`; held docs | ✅ Done 2026-11-30 |
+| 4 | End-to-end test with the API key; fix found by it | ✅ Done 2026-11-30 |
 
 **Needs from the human:**
-1. Add the `ANTHROPIC_API_KEY` repo secret, and turn on Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Then re-run the Lint workflow on test PR #60 to see the Claude fix-up and the fix-up PR end to end, and close #60, the fix-up PR and branch `lint-fixup/pr-60`.
-2. Add #58 to `docs/milestones/v0.2/milestone.md` (left alone here: #38 has uncommitted edits to it).
-3. Run `uv run python -m accuracy_checks.eval_scale --accuracy ../mobile/ML-Rock-Climbing-App/assets/known_measurements/reference/*.jp*g` locally (needs `models/best.pt`): `wall_analysis/bolts.py` had a variable rename.
+1. ~~Add the `ANTHROPIC_API_KEY` secret and allow Actions to create PRs~~ (done 2026-11-30).
+2. Make **lint** a required check on `main` (Settings → Rules → Rulesets). The cloud session can't change repo settings.
+3. Check the mode slider and the 120 s analysis timeout on a phone.
+4. After review: close test PR #60 and its fix-up PR, delete branches `claude/58-lint-test` and `lint-fixup/pr-60`.
+5. ~~Add #58 to `milestone.md`~~: not needed, #58 isn't part of a milestone.
+6. ~~Run `eval_scale` locally~~ (done 2026-11-30, no change: see slice 3).
 
 ## Rules for agents
 1. At the start of a session, read Status and the newest log entry.
@@ -28,6 +32,30 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - `CLAUDE.md`: its "3 lint problems pre-exist" line is out of date.
 
 ## Slice log (newest first)
+
+### 2026-11-30 · Slice 4: end-to-end test with the API key
+
+**Status:** Complete. All acceptance criteria met.
+
+**What changed**
+- `.github/workflows/lint.yml`: the first real Claude run (re-run of 46475707915) reported success but changed nothing. Both of its edits were denied, because the action loads `.claude/settings.json`, and the branch guard hook blocks edits on CI's detached HEAD. Fixes:
+  - Claude now works on a local `claude/lint-fixup-pr-<n>` branch (never pushed), which the guard allows.
+  - A new step reports any denied tool calls in the job summary and the fix-up PR.
+  - `uv run -q` keeps uv's venv/download messages out of the lint output.
+- `spec.md`: #58 isn't part of a milestone (the human's call); `docs/Linting.md` is its documentation.
+
+**Results** (run 46480714379 on test PR #60)
+- `lint` ❌ as intended (I001, F401, F841); auto-fix cleared I001 and F401.
+- `claude-fix` ✅: Claude removed `unused_result = os.getcwd()`, and Ruff then passed. No denied tool calls.
+- `open-fixup-pr` ✅: opened **#61** (`lint-fixup/pr-60` → `claude/58-lint-test`). The body lists the auto-fix and Claude's per-fix explanation (file, rule, what and why), and says nothing was left unfixed.
+- AC: 1–6 all ✅. AC4 and AC5 are now seen end to end.
+- `eval_scale` (human, locally): unchanged, see slice 3.
+
+**Known issues / context for the next session**
+- Making `lint` a required check on `main` must be done by the human (Settings → Rules → Rulesets); the cloud session can't write repo settings.
+- Close #60 and #61 and delete their branches once #59 is reviewed.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-30 · Slice 3: test PR, docs/Linting.md, held docs
 
@@ -46,7 +74,8 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - `open-fixup-pr`: committed the auto-fix to `lint-fixup/pr-60` (diff: removes `import json` only) and pushed it ✅. Opening the PR failed: `GitHub Actions is not permitted to create or approve pull requests`. The job now says: "Turn on Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests', then re-run this job."
 - `close-stale-fixup`: skipped (lint had problems) ✅.
 - Main PR #59: Lint ✅ on every push (e.g. run 46475704292); Pytest ✅ on df10e7d (run 46474720489), which already held all of slice 1's code changes.
-- AC status: 1 ✅, 2 ✅, 3 ✅ (fixes made and pushed to the fix-up branch; the PR itself is waiting on the setting), 4 partly (fails clearly without the key; Claude's fix not yet seen), 5 partly (recorded here), 6 ✅.
+- `eval_scale --accuracy` (run by the human, 2026-11-30): in-panel reach-range p95 1.0 / 1.7 / 2.7 / 2.9% on IMG_7500 / 7502 / 7503 / 7504, worst photo 2.9%, pooled 1.9%. Identical per photo to #35's run (pooled 2.0% there; the pooled figure varies with the fold draw). The `bolts.py` rename changed nothing.
+- AC status at the end of this slice: 1 ✅, 2 ✅, 3 ✅ (fixes pushed to the fix-up branch; the PR was waiting on the setting), 4 and 5 partly (completed in slice 4), 6 ✅.
 
 **Decisions** (recorded in spec: yes)
 
@@ -100,7 +129,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - Baseline ESLint, whole app: 5 problems (4 errors: `react-hooks/rules-of-hooks`, `react-hooks/refs`, `react-hooks/purity`, `react-hooks/set-state-in-effect`; 1 warning: `@typescript-eslint/no-unused-vars`). `expo lint` reported only 3 of them. Now: `npm run lint` → clean.
 - `npx tsc --noEmit` → no errors.
 - `uv run python -m pytest -m "not slow"` → 760 passed, 4 failed, 1 skipped, 36 deselected, 1 xfailed. The 4 failures (`test_main.py::test_detect_non_image_is_422`, `test_detect_truncated_image_is_422`, `test_volume_scan.py::test_unreadable_photo_422`, `test_unreadable_frame_422`) are `ModuleNotFoundError: No module named 'pi_heif'`, raised by ultralytics in this container. `test_volume_scan.py` fails the same way on unchanged main here, and main's CI is green (run 46466099990), so it's an environment issue, not this change.
-- Accuracy: `eval_field` output identical on main and this branch (angles median 1.2 / p90 3.5 / max 5.2, n=29; distances 9/9). `eval_scale` can't run in the cloud (no `models/best.pt`), so the human should run it locally.
+- Accuracy: `eval_field` output identical on main and this branch (angles median 1.2 / p90 3.5 / max 5.2, n=29; distances 9/9). `eval_scale` can't run in the cloud (no `models/best.pt`); the human ran it later (see slice 3).
 
 **Decisions** (recorded in spec: yes): rules, fix-now, whole-app ESLint, Ruff pin.
 
