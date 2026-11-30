@@ -15,10 +15,24 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7 | Faces from base edges (supporting planes) | ◐ Partial 2026-11-27 (AC 7: 4/4 signs, in-sample; outlines don't follow the real faces yet → 7c) |
 | 7b | Review fixes from the slices 3–7 review (spec "Slice 7b: review fixes": 4 decisions, docs, code, tests) | ✅ Done 2026-11-28 (all 16 handled, item 12 reverted); reviewed with 7d on 2026-11-30 |
 | 7d | Chained pose accuracy (from the 7b tests; next, before 7c) | ✅ Done 2026-11-30 (shared wall plane + rigid poses; the 3 arc tests pass; replay AC 6 6/7, AC 7 4/4, median 16.0°; `arc_photo_position` per-frame only) |
-| 7c | **Next.** Face outlines (plus the wedge/arc face and no faces on a flat region, from the 7b tests): ridge-line outlines, no overlapping faces, visibility test back, faces off the wall, faces under holds (from the human's overlay notes; see "Known issues" in the slices 5–7 entry, which calls this "slice 7b": split into 7b/7c on 2026-11-27) | ☐ To do |
+| 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
+| 7c-2 | **Next.** Face outlines (7c items 1, 2, 3, 6, 7; the human's overlay notes, see "Known issues" in the slices 5–7 entry) | ☐ To do |
+| 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** review 7b + 7d (one uncommitted diff) and `/checkpoint`; then `/start-slice 7c`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
+**Needs from the human:** answer the open questions below, then `/start-slice 7c-2`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
+
+**Open questions for the human** (asked 2026-11-30; answer before 7c-2):
+1. **Transitive taint.** If photo C borrowed matches from photo B, and B borrowed from photo A, which the guard later rejected, should C be lined up again too? Today only B is. The reviewer and the agent say yes: a lent match carries its lender's error. It would be done in line-up order, so one round covers every depth, at about 1 s per extra photo. It changes nothing on trial 1, where no wedge photo borrowed from 5 or 8. Details are in the 7c-1 entry.
+2. **The second 7c-1 reviewer's leftovers: into 7c-2, or notes?** The agent's suggestion: fix (a), (b) and (f) in 7c-2 and keep the rest as notes.
+   - (a) Photos given `TAINTED_REASON` after the last round still shaped the final joint fit.
+   - (b) When the guard stops at `MIN_FRAMES`, photos dropped earlier stay rejected, judged by a fit that was then abandoned.
+   - (c) Rejections carried into the rerun aren't offered back.
+   - (d) An offered-back photo that isn't taken keeps its drop-pass reason.
+   - (e) The worst-case time isn't measured.
+   - (f) Doc drift in spec item 9 and the `check()` docstring.
+3. **How is "overlays fixed" judged for 7c-2?** Either you look at the 7 replay overlays, or a number: overlap with `truth.json`'s hand-drawn outlines (IoU ≥ 0.5), which only covers the 2 measured scans.
+4. **Re-tune the face thresholds now, on the 4 measured faces, or after trial 2?** Tuning now risks fitting those 4 faces; trial 2 is the real test.
 
 **Trial 1 findings** (from the saved scans, 2026-11-27; details in `backend/field_captures_volumes/scan_trial_2026-11-27/README.md`):
 - **Line-up:** only the 2 successful scans have `frame_diagnostics`. In both, only burst photos 0–1 matched the photo; photos 2+ got 10–64 wall matches and were rejected. The 5 failed scans store only the error, because the `ScanError` fires before the diagnostics are returned, so each posed at most 1 photo. The human walked an arc, turned the phone to keep the volume centred, and lowered it after the photo; by photo 5 or so the wall is seen from 45°+ to the side. Some photos are blurred (104222's photos 2 and 5: Laplacian variance 28 at half resolution, vs 92–122 for its rejected photos 3, 6 and 7). But blur doesn't explain the rejections: sharp photos were rejected too. Every photo is matched only against the anchor photo, never against its neighbour.
@@ -69,6 +83,77 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-11-30 · Slice 7c-1: Line-up follow-ups
+
+**Status:** Complete. Two review rounds; the first round's fixes are in (human's OK). The second round's leftovers are questions below.
+
+**What changed**
+- `backend/wall_analysis/volume_scan.py`:
+  - **Item 8 (re-line):**
+    - `_refine` returns `_lenders`: the neighbours whose matches ended among the inliers. `_try_frame` and `_line_up` carry them; `_line_up` now returns 4 values.
+    - In `scan_volume`, after the joint fit, a frame that borrowed from an untrusted frame is lined up again. Untrusted means guard-rejected, or dropped when lined up again (cumulative `bad`).
+    - The new line-up borrows only from `Hs_ok`: trusted frames with a pose that aren't waiting to be lined up again. A frame lines up again from its own H.
+    - Its pose is recomputed, or the frame is dropped. The joint fit is then rerun without the already-rejected frames, whose rejections carry over.
+    - This runs up to `RELINE_ROUNDS` (2); anything still tainted after that gets `TAINTED_REASON`. Entries get `relined: true`.
+  - **Item 9 (guard):** `_joint_pose` is split into `fit(ks)` and `check(ks, q, sel)`.
+    - One frame is dropped per pass. Misfits rank before few-inlier frames: a misfit by how far it's past its limit, a few-inlier frame by the fraction of its correspondences lost.
+    - Dropped frames are offered back, last dropped first.
+    - Dropping stops at `MIN_FRAMES`, leaving no fit. `JOINT_PASSES` is gone.
+  - **Item 10:** `_outside_sign(winding, p, q)` takes each edge's outward side from the simplified outline's shoelace sign. `OUTSIDE_PROBE_PX` is the offset length.
+  - New constants: `RELINE_ROUNDS`, `TAINTED_REASON`.
+- `backend/accuracy_checks/eval_volume_scan.py`: prints "(relined)".
+- `backend/tests/test_volume_scan.py` (Tester), the "slice 7c-1" section:
+  - **Item 11:** the misfit reason exact; a few-inliers test after the fit; `_narrow` (11 cases); the face cap keeping the best-supported faces in outline order; `_outside_sign` on convex, concave and star outlines in both windings.
+  - **Re-line:** chain end and wide gap; two tainted frames side by side; a frame dropped on re-line tainting its borrowers; a failed re-lined link keeping `served_as_link` and `linked_from`; rejections carrying over to the rerun.
+  - **Guard:** drops the gross frame first and keeps the one it dragged; misfit before few-inliers; offer-back; the `MIN_FRAMES` stop. 7 of these fail on 894a48e's guard.
+  - `_assert_one_attempt` accepts `relined`.
+- **Docs:**
+  - `spec.md`: 7c split into 7c-1/2/3 in Slices and Decisions; the 7c-1 bullets; the `relined` / `TAINTED_REASON` contract.
+  - `handover.md`: Status rows.
+
+**Results**
+- **Full suite:** `uv run python -m pytest` → **1170 passed, 1 failed, 4 skipped, 2 xfailed** (15 min 16 s). The failure is `test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc]`, 7c-2 item 6, unchanged.
+- **Fast, the two volume files:** 369 passed, 1 skipped.
+- **Replay:**
+  - AC 6 **6/7** (6/7, 8/8, 5/8, 7/9, 8/9, 9/9, 7/9).
+  - AC 7 **4/4**.
+  - Median **16.0°**, max 29.8°.
+  - **Wedge 8/9 → 7/9.** Frame 7 is rejected. Frame 8 lines up again and stays used. Frame 5 lines up again and fails the wall check (NCC peak 0.02); it had passed only with frame 7's matches.
+  - **Time:** unchanged within 0.1 s, except the wedge, 15.3 → 17.2 s.
+- **Synthetic faces** (the AC 1 scenes, step/arc/height):
+  - Every face found.
+  - Median error 0.2–1.2°, max ≤ 2.2°, except the wedge/arc at 17.2°.
+  - Depth: box 20/20 cm, pyramid 26–27/30 cm, wedge null (uneven bolt-grid fit).
+- **Not run:** `eval_field`, `eval_scale`, `eval_angle` (no scale, angle, bolt or detection change). No app files changed.
+- **Done-when:**
+  - Items 8–11 with tests: **met**.
+  - Replay AC 6 ≥ 6/7: **met**.
+  - AC 7 4/4: **met**.
+  - AC 1 unchanged: **met**, with the wedge/arc case still going to 7c-2.
+
+**Decisions** (recorded in spec: yes)
+- The 7c split (human, 2026-11-30).
+- Fix the first review's concerns 1–3, 6 and 14 (human, 2026-11-30).
+- A re-lined entry's `linked_from` and `served_as_link` describe the original line-up; the rest describes the new attempt (human, 2026-11-30).
+
+**Questions for the human**
+1. **Transitive taint** (Tester and reviewer). Should a frame that borrowed from a *borrower* of a rejected frame also be lined up again? The reviewer says yes: a lent match carries its lender's error. Lining up again in line-up order would handle every depth in one round (the reviewer's concern 3), at about 1 s per extra frame. On trial 1 it changes nothing: nothing on the wedge borrowed from 5 or 8 (lenders: 5←3, 4, 6, 7; 8←6, 7).
+2. **The second reviewer's leftovers.** Fix in 7c-2, or leave as notes?
+   - Frames given `TAINTED_REASON` after the last round still shaped the final joint fit.
+   - When the guard stops at `MIN_FRAMES`, frames dropped earlier stay rejected, judged by a fit that was then abandoned.
+   - Rejections carried into the rerun aren't offered back.
+   - An offered-back frame that isn't taken keeps its drop-pass reason.
+   - The worst-case cost hasn't been timed: about 2n fits per joint fit, n frames.
+   - Doc drift: spec item 9 still says few-inlier frames rank by "`MIN_WALL_INLIERS` over inliers" (they rank by the fraction lost); the `check()` docstring says the same.
+
+**Known issues / context for the next session**
+- A frame that's both a misfit and short of inliers now reports `PLANE_MISFIT_REASON`; it used to be the few-inliers reason.
+- Lenders count only the fine `_refine` pass, not the coarse pass or the chain seed. Accepted as noted.
+- A self-intersecting simplified outline can give one edge the wrong winding. Rare.
+- 7c-2 needs two answers before it starts (spec, "Slice 7c split"): how "overlays fixed" is judged, and whether to re-tune now or after trial 2.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-30 · Slice 7d: Chained pose accuracy
 

@@ -301,7 +301,8 @@ def report(o: dict, truth: dict) -> None:
                   f"{str(d.get('photo_inliers', '-')):>5}  {ncc:>9}  {str(d.get('baseline_cm', '-')):>8}  "
                   f"{str(d.get('turn_deg', '-')):>4}  {src:>5}  {d.get('sharpness', '-'):>5}  "
                   f"{'yes' if d.get('used') else 'no':>4}  {d.get('reason', '')}"
-                  f"{' (chain link)' if d.get('served_as_link') else ''}")
+                  f"{' (chain link)' if d.get('served_as_link') else ''}"
+                  f"{' (relined)' if d.get('relined') else ''}")
     if o["error"]:
         print(f"   ERROR: {o['error']}")
         return

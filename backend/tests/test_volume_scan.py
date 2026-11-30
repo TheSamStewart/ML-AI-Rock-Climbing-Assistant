@@ -45,6 +45,26 @@ and through the endpoint; the joint fit's guard reasons on the shared wall
 plane (never "too few wall inliers"), reached by wrapping `_joint_pose`; guard
 rejections kept when no joint fit comes out; the endpoint's 422 (and saved
 scan.json) on a result value that is neither JSON nor float()-convertible.
+
+Slice 7c-1 (line-up follow-ups, items 8-11): a frame chained from a frame the
+guard rejects is lined up again (`relined: true`, linked_from unchanged,
+used within AC 6 or unused with a reason; frames that borrowed nothing are not
+relined); the guard rejects only the frames that fail on their own (gross
+frames injected next to good ones); `_outside_sign` on convex and concave
+outlines in both vertex orders; the misfit test asserts PLANE_MISFIT_REASON
+exactly; too few shared-plane inliers after the fit (enough correspondences,
+mostly false); `_narrow`; the face cap keeps the best-supported faces in
+outline order.
+
+Slice 7c-1 reviewer's concerns: the guard drops the worst frame first and
+keeps a good frame a gross frame dragged past a limit (checked against a setup
+run where the gross frame's pull alone costs the good frame its place);
+misfits are dropped before frames that only lost inliers; a frame dropped
+early comes back when the refit passes; dropping stops at MIN_FRAMES with no
+joint fit. Re-line: frames tainted together don't reline through each other's
+old homography; a frame dropped when lined up again taints its borrowers; a
+relined, now unused link keeps served_as_link and its first linked_from with
+the re-line attempt's reason; guard rejections carry over to the rerun.
 """
 import functools
 import inspect
@@ -1155,6 +1175,12 @@ def _assert_one_attempt(diags):
       photo inliers -> wall NCC, so an attempt that has a wall_ncc passed the
       inlier checks, and one stopped for too few wall inliers / photo matches
       has no NCC fields and shows the count that failed.
+    - Slice 7c-1: `relined` (when there) is a bool. A relined entry describes
+      the re-line attempt, except linked_from and served_as_link, which
+      describe the original line-up; so a relined, now unused frame another
+      frame chained from has served_as_link true, the re-line attempt's reason
+      and fields, and its first linked_from. The rules above already accept
+      that (they never tie linked_from to the attempt's own fields).
     """
     by = _by_frame(diags)
     vs = volume_scan
@@ -1165,6 +1191,9 @@ def _assert_one_attempt(diags):
             assert isinstance(sal, bool), f"served_as_link is {sal!r}: {e}"
         if sal:
             assert e["used"] is False, f"served_as_link on a used frame: {e}"
+        rl = e.get("relined")  # slice 7c-1: true on a frame lined up again without a rejected lender
+        if rl is not None:
+            assert isinstance(rl, bool), f"relined is {rl!r}: {e}"
         named = [o["frame"] for o in diags if o is not e and o.get("linked_from") == e["frame"]]
         should = (not e["used"]) and bool(named)
         assert (sal is True) == should, \
@@ -2221,8 +2250,924 @@ def test_pose_that_doesnt_fit_the_shared_plane_is_rejected_with_a_shared_plane_r
     _assert_diagnostics(diags, len(GUARD_ARC))
     e = _by_frame(diags)[2]
     assert e["used"] is False, f"a frame turned {roll_deg} deg off its own homography used: {e}"
-    assert e.get("reason") in SHARED_PLANE_REASONS, f"reason {e.get('reason')!r}"
+    # Slice 7c-1 (item 11): a rigid roll keeps every correspondence on the
+    # shared plane, so the only check it can fail is the pose difference.
+    assert e.get("reason") == PLANE_MISFIT_TEXT, f"reason {e.get('reason')!r}, want {PLANE_MISFIT_TEXT!r}"
     assert "too few wall inliers" not in e["reason"]
+
+
+# ---------------------------------------------------------------------------
+# slice 7c-1: line-up follow-ups (spec 7c items 8-11)
+# ---------------------------------------------------------------------------
+
+def test_slice7c1_constants():
+    assert volume_scan.PLANE_MISFIT_REASON == PLANE_MISFIT_TEXT
+    assert volume_scan.FEW_PLANE_INLIERS_REASON == FEW_PLANE_INLIERS_TEXT
+    assert volume_scan.RELINE_ROUNDS == 2
+    assert volume_scan.JOINT_MAX_TURN_DIFF_DEG == 10
+    assert volume_scan.NARROW_OVERLAP_FRAC == 0.05
+    assert _is_num(volume_scan.OUTSIDE_PROBE_PX) and volume_scan.OUTSIDE_PROBE_PX > 0
+    # Item 9: one frame per pass, at most as many passes as frames.
+    assert not hasattr(volume_scan, "JOINT_PASSES"), "JOINT_PASSES should be gone (spec 7c-1 item 9)"
+
+
+def _guard_scan_frames(monkeypatch, thetas, wrap):
+    """_guard_scan on any planar arc: (result, error, true baselines, true turns)."""
+    real = volume_scan._joint_pose
+    seen = {}
+
+    def spy(*args, **kwargs):
+        seen["called"] = True
+        return wrap(real, *args, **kwargs)
+
+    monkeypatch.setattr(volume_scan, "_joint_pose", spy)
+    views = [_planar_view(th) for th in thetas]
+    try:
+        result, err = _planar_scan([v[0] for v in views]), None
+    except volume_scan.ScanError as e:
+        result, err = None, e
+    if not seen:
+        pytest.skip("scan_volume never called _joint_pose")
+    return result, err, [v[1] for v in views], [v[2] for v in views]
+
+
+def _run_real_per_frame(real, args, kwargs, fns):
+    """The real _joint_pose with fns[k] applied to frame k's (src, dst)
+    correspondences (src on the photo, dst on the burst photo), on every call
+    where frame k is in the fit; frames given as None are left alone."""
+    b = inspect.signature(real).bind(*args, **kwargs)
+    if "corrs" not in b.arguments:
+        pytest.skip(f"_joint_pose has no corrs argument: {inspect.signature(real)}")
+    corrs = b.arguments["corrs"]
+    if not isinstance(corrs, (list, tuple)):
+        pytest.skip(f"correspondences are a {type(corrs).__name__}, not a list by frame")
+    out = list(corrs)
+    for k, fn in fns.items():
+        c = out[k] if k < len(out) else None
+        if c is None:
+            continue
+        if not (isinstance(c, tuple) and len(c) == 2 and all(isinstance(a, np.ndarray) and a.ndim == 2
+                                                           and a.shape[1] == 2 for a in c)):
+            pytest.skip(f"frame {k}'s correspondences aren't (src, dst) N x 2 arrays: {type(c).__name__}")
+        out[k] = fn(*c)
+    b.arguments["corrs"] = out
+    return real(*b.args, **b.kwargs)
+
+
+def _assert_within_ac6(e, base, turn, what=""):
+    s = e["source_frame"]
+    tol = _ac6_baseline_tol_cm(base[s])
+    assert abs(e["baseline_cm"] - base[s]) <= tol, \
+        f"{what}frame {e['frame']}: baseline {e['baseline_cm']} vs true {base[s]:.1f} cm (tol {tol:.2f}): {e}"
+    assert abs(e["turn_deg"] - turn[s]) <= AC6_TURN_TOL_DEG, \
+        f"{what}frame {e['frame']}: turn {e['turn_deg']} vs true {turn[s]:.1f} deg: {e}"
+
+
+# --- item 11b: too few inliers on the shared plane, after the fit ----------
+#
+# The existing test_too_few_shared_plane_inliers_reason cuts a frame to fewer
+# correspondences than MIN_WALL_INLIERS, which a filter before the fit can
+# catch. Here the frame keeps at least MIN_WALL_INLIERS correspondences, but
+# only `good` of them are true (the rest are moved 25-60 px in random
+# directions), so the count passes and only the inliers re-selected under the
+# fitted pose and plane fall below MIN_WALL_INLIERS.
+
+def _mostly_outliers(n_good, n_bad, seed=5):
+    def fn(src, dst):
+        rng = np.random.default_rng(seed)
+        if len(src) < n_good + n_bad:
+            pytest.skip(f"frame has {len(src)} correspondences, fewer than {n_good + n_bad}")
+        idx = rng.permutation(len(src))[:n_good + n_bad]
+        s, d = src[idx].copy(), dst[idx].copy()
+        ang, r = rng.uniform(0.0, 2 * math.pi, n_bad), rng.uniform(25.0, 60.0, n_bad)
+        d[n_good:] += np.c_[r * np.cos(ang), r * np.sin(ang)]
+        return s, d.astype(dst.dtype)
+    return fn
+
+
+AFTER_FIT_MIXES = {
+    "16_of_40": (16, 24),
+    "just_under": (None, None),  # MIN_WALL_INLIERS - 1 true, MIN_WALL_INLIERS + 10 moved
+}
+
+
+@pytest.mark.parametrize("mix", list(AFTER_FIT_MIXES))
+def test_too_few_shared_plane_inliers_after_the_fit(monkeypatch, mix):
+    n_good, n_bad = AFTER_FIT_MIXES[mix]
+    if n_good is None:
+        n_good, n_bad = volume_scan.MIN_WALL_INLIERS - 1, volume_scan.MIN_WALL_INLIERS + 10
+    assert n_good + n_bad >= volume_scan.MIN_WALL_INLIERS > n_good, (n_good, n_bad)
+    k = 2
+    result, err, base, turn = _guard_scan_frames(
+        monkeypatch, GUARD_ARC, lambda real, *a, **kw: _run_real_per_frame(real, a, kw, {k: _mostly_outliers(n_good, n_bad)}))
+    assert err is None, f"{err}; {getattr(err, 'diagnostics', None)}"
+    diags = result["frame_diagnostics"]
+    _assert_diagnostics(diags, len(GUARD_ARC))
+    by = _by_frame(diags)
+    e = by[k]
+    assert e["used"] is False, f"frame {k} with {n_good} true of {n_good + n_bad} correspondences used: {e}"
+    assert e.get("reason") == FEW_PLANE_INLIERS_TEXT, f"frame {k}: reason {e.get('reason')!r}"
+    for j, o in by.items():
+        if j != k:
+            assert o["used"] is True, f"frame {j} (untouched) rejected next to frame {k}: {o}"
+            _assert_within_ac6(o, base, turn)
+    assert result["frames_used"] == len(GUARD_ARC) - 1, diags
+
+
+# --- item 9: the guard rejects the worst frame, refits and repeats ---------
+#
+# Gross frames are made by turning their correspondences in the image (a
+# camera roll: a rigid pose fits it exactly, ~roll deg from the frame's own
+# homography, over JOINT_MAX_TURN_DIFF_DEG). "roll_and_tilt" also maps the
+# frame's correspondences as if the wall were tilted 10 deg, so the frame pulls
+# the shared plane too (which of the guard's limits it ends furthest past is
+# then not fixed by the spec, so either shared-plane reason is accepted there).
+# Only the injected frames may be rejected; every other frame stays used,
+# within AC 6 of its true pose, and the refitted plane agrees with the wall.
+# These gross frames don't pull the plane far enough to fail a good frame, so
+# a guard that drops every failing frame at once passes them too; the cases
+# that need worst-first (and ranking, offering back) are further down.
+
+def _planar_h(theta_deg, tilt_deg=0.0, focal=F_PLANAR):
+    """Photo px -> burst photo px for _planar_view(theta_deg), as if the wall
+    plane (through the photo's view centre) were tilted tilt_deg about x."""
+    d = focal * SPACING_CM / LAT_S
+    th = math.radians(theta_deg)
+    centre = np.array([d * math.sin(th), 0.0, d - d * math.cos(th)])
+    c, s = math.cos(th), math.sin(th)
+    r = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]]).T
+    t = -r @ centre
+    a = math.radians(tilt_deg)
+    n = np.array([0.0, math.sin(a), math.cos(a)])
+    k = np.array([[focal, 0, LAT_W / 2], [0, focal, LAT_H / 2], [0, 0, 1.0]])
+    return k @ (r + np.outer(t, n) / (d * n[2])) @ np.linalg.inv(k)
+
+
+def _tilted_then_rolled(theta_deg, tilt_deg, roll_deg):
+    roll = _rolled(roll_deg)
+
+    def fn(src, dst):
+        p = np.c_[src, np.ones(len(src))] @ _planar_h(theta_deg, tilt_deg).T
+        return roll(src, (p[:, :2] / p[:, 2:]).astype(dst.dtype))
+    return fn
+
+
+GROSS_FRAMES = {
+    "one_roll40": {2: ("roll", 40.0)},
+    "first_roll30": {0: ("roll", 30.0)},
+    "two_rolls": {1: ("roll", 40.0), 3: ("roll", 25.0)},
+    "roll_and_tilt": {2: ("tilt", 40.0)},
+}
+
+
+@pytest.mark.parametrize("case", list(GROSS_FRAMES))
+def test_guard_rejects_only_the_frames_that_fail_on_their_own(monkeypatch, case):
+    gross = GROSS_FRAMES[case]
+    fns = {k: (_rolled(deg) if kind == "roll" else _tilted_then_rolled(GUARD_ARC[k], 10.0, deg))
+           for k, (kind, deg) in gross.items()}
+    result, err, base, turn = _guard_scan_frames(
+        monkeypatch, GUARD_ARC, lambda real, *a, **kw: _run_real_per_frame(real, a, kw, fns))
+    assert err is None, f"{err}; {getattr(err, 'diagnostics', None)}"
+    diags = result["frame_diagnostics"]
+    _assert_diagnostics(diags, len(GUARD_ARC))
+    _assert_wall_plane_fields(result, agree=True)  # the gross frames' pull is gone after the refit
+    for e in diags:
+        k = e["frame"]
+        if k in gross:
+            assert e["used"] is False, f"gross frame {k} ({gross[k]}) used: {e}"
+            if gross[k][0] == "roll":
+                assert e.get("reason") == PLANE_MISFIT_TEXT, f"frame {k}: reason {e.get('reason')!r}"
+            else:
+                assert e.get("reason") in SHARED_PLANE_REASONS, f"frame {k}: reason {e.get('reason')!r}"
+        else:
+            assert e["used"] is True, f"good frame {k} rejected next to gross frames {sorted(gross)}: {e}"
+            _assert_within_ac6(e, base, turn)
+    assert result["frames_used"] == len(GUARD_ARC) - len(gross), diags
+
+
+# --- item 8: frames that borrowed from a rejected frame are lined up again --
+#
+# The guard is made to reject frame k (the real _joint_pose runs, then frame k
+# is added to `rejected` and taken out of `poses`, on every call where frame k
+# is in the fit, as a real guard would do each time). Ground truth for who
+# borrowed: a frame whose linked_from (in the scan without the fault) is k was
+# chained from k, so it used k's matches; a frame whose wall_inliers equal its
+# photo_inliers took no neighbour's matches at all.
+
+RELINE_ARCS = {
+    "chain_end": ((10, 20, 28, 32, 36, 39), 3),
+    "wide_gap": ((10, 20, 36, 42), 1),
+}
+
+
+def _reject_frame(k):
+    def wrap(real, *args, **kwargs):
+        b = inspect.signature(real).bind(*args, **kwargs)
+        corrs = b.arguments.get("corrs")
+        out = real(*args, **kwargs)
+        if corrs is not None and k < len(corrs) and corrs[k] is not None:
+            out = dict(out)
+            out["rejected"] = {**(out.get("rejected") or {}), k: volume_scan.PLANE_MISFIT_REASON}
+            if isinstance(out.get("poses"), dict):
+                out["poses"] = {j: p for j, p in out["poses"].items() if j != k}
+        return out
+    return wrap
+
+
+@pytest.mark.parametrize("arc", list(RELINE_ARCS))
+def test_frame_that_borrowed_from_a_rejected_frame_is_relined(monkeypatch, arc):
+    thetas, k = RELINE_ARCS[arc]
+    clean, _, _ = _arc_scan_copy(thetas)
+    cdiags = clean["frame_diagnostics"]
+    _assert_diagnostics(cdiags, len(thetas))
+    assert not any(e.get("relined") for e in cdiags), f"relined without a guard rejection: {cdiags}"
+    cby = _by_frame(cdiags)
+    assert cby[k]["used"], f"setup: frame {k} not used without the fault: {cdiags}"
+    borrowers = [e["frame"] for e in cdiags if e.get("linked_from") == k and e["used"]]
+    assert borrowers, f"setup: no used frame chained from frame {k}: {cdiags}"
+    loners = [e["frame"] for e in cdiags if e["used"] and e["frame"] != k
+              and e["wall_inliers"] == e["photo_inliers"]]
+
+    result, err, base, turn = _guard_scan_frames(monkeypatch, thetas, _reject_frame(k))
+    diags = err.diagnostics if result is None else result["frame_diagnostics"]
+    assert diags is not None, f"ScanError without diagnostics: {err}"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    rej = by[k]
+    assert rej["used"] is False and rej.get("reason") == PLANE_MISFIT_TEXT, rej
+    assert rej.get("relined") is not True, f"the rejected frame itself relined: {rej}"
+    for j in borrowers:
+        e = by[j]
+        assert e.get("relined") is True, f"frame {j} chained from rejected frame {k}, not relined: {e}"
+        assert e.get("linked_from") == cby[j]["linked_from"], \
+            f"frame {j}: linked_from {e.get('linked_from')!r}, first recorded {cby[j]['linked_from']!r}"
+        if e["used"]:
+            _assert_within_ac6(e, base, turn, "relined ")
+        else:
+            assert isinstance(e.get("reason"), str) and e["reason"].strip(), e
+    for j in loners:
+        assert by[j].get("relined") is not True, f"frame {j} borrowed nothing, yet relined: {by[j]}"
+    for e in diags:
+        if e.get("relined"):
+            assert cby[e["frame"]]["used"], f"frame {e['frame']} relined, but it never lined up: {e}"
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+    if result is not None:
+        assert result["frames_used"] == sum(e["used"] for e in diags), diags
+
+
+# --- 7c-1 reviewer's concerns: worst first, ranking, offered back, MIN_FRAMES
+#
+# A frame can be made to *drag* the shared wall plane: its correspondences are
+# replaced by many (the frame's own photo points, 4 copies with 0.3 px jitter)
+# mapped as if the wall were tilted `tilt` deg (_planar_h), then turned `roll`
+# deg in the image. A roll about the frame's centre is a turn about the optical
+# axis, which a rigid pose absorbs exactly, so the joint fit's cost over the
+# plane is the same with or without the roll; only the frame's own pose
+# difference (the misfit) changes. So a run with roll 0 ("setup") shows what
+# the gross frame's pull alone does to the other frames in a fit that includes
+# it, which is what the first fit of the rolled run does too.
+#
+# `_corr_scan` runs the real _joint_pose with those correspondences on every
+# call and records each call's `rejected` and whether `poses` came out (the
+# return layout was seen at run time; the spec names `rejected` and `poses`).
+
+_JOINT_POSE = getattr(volume_scan, "_joint_pose", None)
+_TRY_FRAME = getattr(volume_scan, "_try_frame", None)
+
+
+def _heavy_tilted(theta_deg, tilt_deg, roll_deg, rep=4, jitter=0.3, seed=1):
+    roll = _rolled(roll_deg)
+
+    def fn(src, dst):
+        rng = np.random.default_rng(seed)
+        s = np.concatenate([src + rng.normal(0.0, jitter, src.shape) for _ in range(rep)]).astype(src.dtype)
+        p = np.c_[s.astype(np.float64), np.ones(len(s))] @ _planar_h(theta_deg, tilt_deg).T
+        return roll(s, (p[:, :2] / p[:, 2:]).astype(dst.dtype))
+    return fn
+
+
+def _true_subset(theta_deg, n, seed=2):
+    """n of the frame's photo points, each with its exact match in the burst
+    photo (the true homography): a good frame with few correspondences."""
+    def fn(src, dst):
+        if len(src) < n:
+            pytest.skip(f"frame has {len(src)} correspondences, fewer than {n}")
+        idx = np.random.default_rng(seed).permutation(len(src))[:n]
+        s = src[idx].astype(np.float64)
+        p = np.c_[s, np.ones(n)] @ _planar_h(theta_deg).T
+        return s.astype(src.dtype), (p[:, :2] / p[:, 2:]).astype(dst.dtype)
+    return fn
+
+
+def _corr_fn(kind, *args):
+    return {"heavy": _heavy_tilted, "subset": _true_subset, "roll": _rolled}[kind](*args)
+
+
+@functools.lru_cache(maxsize=None)
+def _corr_scan(thetas, spec, keep=()):
+    """The planar arc `thetas` scanned with the real _joint_pose, where each
+    (kind, frame, *args) of `spec` replaces that frame's correspondences on
+    every call. Returns (result or None, diagnostics, true baselines, true
+    turns, calls [(rejected, joint fit came out)], first-call correspondences
+    of the frames in `keep`)."""
+    if _JOINT_POSE is None:
+        pytest.skip("volume_scan has no _joint_pose")
+    fns = {k: _corr_fn(kind, *args) for kind, k, *args in spec}
+    calls, kept = [], {}
+
+    def spy(*args, **kwargs):
+        b = inspect.signature(_JOINT_POSE).bind(*args, **kwargs)
+        if "corrs" not in b.arguments:
+            pytest.skip(f"_joint_pose has no corrs argument: {inspect.signature(_JOINT_POSE)}")
+        corrs = b.arguments["corrs"]
+        if not isinstance(corrs, (list, tuple)):
+            pytest.skip(f"correspondences are a {type(corrs).__name__}, not a list by frame")
+        out = list(corrs)
+        for k, fn in fns.items():
+            c = out[k] if k < len(out) else None
+            if c is None:
+                continue
+            if not (isinstance(c, tuple) and len(c) == 2 and all(isinstance(a, np.ndarray) and a.ndim == 2
+                                                               and a.shape[1] == 2 for a in c)):
+                pytest.skip(f"frame {k}'s correspondences aren't (src, dst) N x 2 arrays")
+            out[k] = fn(*c)
+        if not calls:
+            kept.update({k: out[k] for k in keep if k < len(out) and out[k] is not None})
+        b.arguments["corrs"] = out
+        res = _JOINT_POSE(*b.args, **b.kwargs)
+        calls.append((dict(res.get("rejected") or {}), res.get("poses") is not None))
+        return res
+
+    views = [_planar_view(th) for th in thetas]
+    with patch.object(volume_scan, "_joint_pose", spy):
+        try:
+            result, diags = _planar_scan([v[0] for v in views]), None
+        except volume_scan.ScanError as e:
+            result, diags = None, e.diagnostics
+    if not calls:
+        pytest.skip("scan_volume never called _joint_pose")
+    if result is not None:
+        result = json.loads(json.dumps(result))
+        diags = result["frame_diagnostics"]
+    return result, diags, [v[1] for v in views], [v[2] for v in views], calls, kept
+
+
+def _rigid_on_tilted_plane(src, dst, theta_deg, tilt_deg):
+    """Independent of volume_scan: the rigid pose that best fits a frame's
+    correspondences (photo px -> burst photo px) when the wall is taken to be
+    _planar_h's plane tilted tilt_deg, against the frame's true pose
+    (_planar_view(theta_deg)). Returns (rotation between the two poses, deg;
+    distance between their camera centres, cm; correspondences within
+    WALL_RANSAC_PX of the fitted pose)."""
+    f = F_PLANAR
+    k = np.array([[f, 0, LAT_W / 2], [0, f, LAT_H / 2], [0, 0, 1.0]])
+    d = f * SPACING_CM / LAT_S
+    a = math.radians(tilt_deg)
+    n = np.array([0.0, math.sin(a), math.cos(a)])
+    s, t = np.asarray(src, np.float64), np.asarray(dst, np.float64)
+    rays = np.c_[s, np.ones(len(s))] @ np.linalg.inv(k).T
+    pts = rays * ((d * n[2]) / (rays @ n))[:, None]
+    ok, rv, tv = cv2.solvePnP(pts, t, k, None, flags=cv2.SOLVEPNP_ITERATIVE)
+    assert ok, "solvePnP failed"
+    r_fit, _ = cv2.Rodrigues(rv)
+    th = math.radians(theta_deg)
+    c, si = math.cos(th), math.sin(th)
+    r_true = np.array([[c, 0, si], [0, 1, 0], [-si, 0, c]]).T
+    centre_true = np.array([d * si, 0.0, d - d * c])
+    turn = math.degrees(math.acos(float(np.clip((np.trace(r_fit @ r_true.T) - 1.0) / 2.0, -1.0, 1.0))))
+    centre = float(np.linalg.norm(-r_fit.T @ tv.ravel() - centre_true))
+    proj, _ = cv2.projectPoints(pts, rv, tv, k, None)
+    inl = int((np.linalg.norm(proj.reshape(-1, 2) - t, axis=1) <= volume_scan.WALL_RANSAC_PX).sum())
+    return turn, centre, inl
+
+
+def _misfit_excess(turn_deg, centre_cm, baseline_cm):
+    """How far past the guard's pose limits a pose difference is, as a multiple
+    of the limit (spec: rotation over JOINT_MAX_TURN_DIFF_DEG, centre distance
+    over max(25 cm, 25% of the 8-DoF baseline))."""
+    return max(turn_deg / volume_scan.JOINT_MAX_TURN_DIFF_DEG, centre_cm / max(25.0, 0.25 * baseline_cm))
+
+
+def _assert_guard_outcome(result, diags, base, turn, n, rejected, what):
+    """A joint fit came out (the plane agrees with the planar wall); exactly
+    the frames in `rejected` (frame -> reason) are unused, with that reason;
+    every other frame is used and within AC 6 of its true pose."""
+    assert result is not None, f"{what}: ScanError; diagnostics {diags}"
+    _assert_diagnostics(diags, n)
+    _assert_wall_plane_fields(result, agree=True)
+    for e in diags:
+        k = e["frame"]
+        if k in rejected:
+            assert e["used"] is False, f"{what}: frame {k} used: {e}"
+            assert e.get("reason") == rejected[k], f"{what}: frame {k}: reason {e.get('reason')!r}, want {rejected[k]!r}"
+        else:
+            assert e["used"] is True, f"{what}: good frame {k} not used: {e}; all: {diags}"
+            _assert_within_ac6(e, base, turn, f"{what}: ")
+    assert result["frames_used"] == n - len(rejected), diags
+
+
+# Item 9 for real: a gross frame (18 deg view, tilted 20 deg, rolled) drags the
+# shared plane; in a fit that includes it, the 24 deg frame (a good frame,
+# turned furthest, so the plane matters most for it) is put past a limit. Only
+# "drop the worst, refit" (or "offer dropped frames back") keeps it.
+DRAG_ARC = GUARD_ARC                       # (6, 12, 18, 24)
+DRAG_GROSS, DRAG_GOOD, DRAG_TILT = 2, 3, 20.0
+
+
+def _drag_spec(roll_deg):
+    return (("heavy", DRAG_GROSS, DRAG_ARC[DRAG_GROSS], DRAG_TILT, roll_deg),)
+
+
+def _assert_pull_costs_frame(thetas, spec, gross, good, what):
+    """Setup: with the gross frame's roll taken off (no misfit of its own), its
+    pull alone costs `good` its place (a shared-plane reason) while the gross
+    frame itself passes the guard."""
+    result, diags, _, _, calls, _ = _corr_scan(thetas, spec)
+    by = _by_frame(diags)
+    assert by[gross]["used"] is True, \
+        f"setup ({what}): the unrolled tilted frame {gross} doesn't pass the guard, so it can't show its pull: {diags}"
+    assert by[good]["used"] is False and by[good].get("reason") in SHARED_PLANE_REASONS, \
+        f"setup ({what}): the tilted frame's pull doesn't cost frame {good} its place: {by[good]}; calls {calls}"
+    return by[good]["reason"]
+
+
+def test_guard_drops_the_gross_frame_first_and_keeps_the_frame_it_dragged():
+    _assert_pull_costs_frame(DRAG_ARC, _drag_spec(0.0), DRAG_GROSS, DRAG_GOOD, "drag")
+    # The same frame rolled 30 deg (3x the 10 deg limit). The first fit is the
+    # setup's fit, so frame 3 starts past a limit there too; dropping every
+    # failing frame at once would reject it.
+    result, diags, base, turn, calls, _ = _corr_scan(DRAG_ARC, _drag_spec(30.0))
+    _assert_guard_outcome(result, diags, base, turn, len(DRAG_ARC), {DRAG_GROSS: PLANE_MISFIT_TEXT},
+                          "gross frame rolled 30 deg")
+
+
+# Ranking: the gross frame (18 deg, tilted 10 deg, rolled 30 deg: 3x its limit)
+# against a good frame (12 deg) that only loses inliers: it keeps 35 true
+# correspondences, and on the gross frame's plane only a handful stay within
+# WALL_RANSAC_PX (measured independently below), i.e. it is further under
+# MIN_WALL_INLIERS than the gross frame is past its pose limit. With 3 frames,
+# dropping the good frame first leaves 2 that still fail, so there would be no
+# joint fit (MIN_FRAMES); only "misfits first" gives a fit with the good frame.
+RANK_ARC = (12, 18, 24)
+RANK_GROSS, RANK_FEW, RANK_TILT, RANK_ROLL, RANK_N = 1, 0, 10.0, 30.0, 35
+
+
+def _rank_spec(roll_deg):
+    return (("heavy", RANK_GROSS, RANK_ARC[RANK_GROSS], RANK_TILT, roll_deg),
+            ("subset", RANK_FEW, RANK_ARC[RANK_FEW], RANK_N))
+
+
+def test_guard_rejects_the_misfit_before_a_frame_that_only_lost_inliers():
+    reason = _assert_pull_costs_frame(RANK_ARC, _rank_spec(0.0), RANK_GROSS, RANK_FEW, "rank")
+    assert reason == FEW_PLANE_INLIERS_TEXT, \
+        f"setup: frame {RANK_FEW} should only lose inliers on the tilted plane, got {reason!r}"
+    result, diags, base, turn, calls, kept = _corr_scan(RANK_ARC, _rank_spec(RANK_ROLL), keep=(RANK_FEW,))
+    if RANK_FEW in kept:
+        _, _, inl = _rigid_on_tilted_plane(*kept[RANK_FEW], RANK_ARC[RANK_FEW], RANK_TILT)
+        assert inl * (RANK_ROLL / volume_scan.JOINT_MAX_TURN_DIFF_DEG) < volume_scan.MIN_WALL_INLIERS, \
+            f"setup: frame {RANK_FEW} keeps {inl} inliers on the tilted plane, not further under its limit " \
+            f"than the {RANK_ROLL} deg roll is past its own"
+    _assert_guard_outcome(result, diags, base, turn, len(RANK_ARC), {RANK_GROSS: PLANE_MISFIT_TEXT},
+                          "misfit next to a frame that lost inliers")
+
+
+# Offered back: the gross frame rolled only 11 deg (1.1x its limit) while its
+# 20 deg pull puts the 24 deg frame further past its own limits (measured
+# independently below), so the worst-first guard drops the good frame first;
+# once the gross frame is dropped too, the good frame passes the refit and must
+# come back.
+BACK_ROLL = 11.0
+
+
+def test_guard_offers_a_dropped_frame_back_when_the_refit_passes():
+    _assert_pull_costs_frame(DRAG_ARC, _drag_spec(0.0), DRAG_GROSS, DRAG_GOOD, "drag")
+    result, diags, base, turn, calls, kept = _corr_scan(DRAG_ARC, _drag_spec(BACK_ROLL), keep=(DRAG_GOOD,))
+    if DRAG_GOOD in kept:
+        t, c, _ = _rigid_on_tilted_plane(*kept[DRAG_GOOD], DRAG_ARC[DRAG_GOOD], DRAG_TILT)
+        good = _misfit_excess(t, c, base[DRAG_GOOD])
+        gross = BACK_ROLL / volume_scan.JOINT_MAX_TURN_DIFF_DEG
+        assert good > gross + 0.25, \
+            f"setup: on the tilted plane frame {DRAG_GOOD} is {t:.1f} deg / {c:.1f} cm off ({good:.2f}x its limit), " \
+            f"not clearly further past than the gross frame ({gross:.2f}x)"
+    _assert_guard_outcome(result, diags, base, turn, len(DRAG_ARC), {DRAG_GROSS: PLANE_MISFIT_TEXT},
+                          f"gross frame rolled {BACK_ROLL} deg")
+
+
+# MIN_FRAMES: dropping stops at 2 frames. If they still fail the guard there's
+# no joint fit (wall_plane_moved_deg and wall_plane_disagrees null), the frames
+# left keep their own 8-DoF poses, and nothing is rejected below MIN_FRAMES.
+# A frame dropped before reaching MIN_FRAMES stays rejected (7d: a guard
+# rejection stays when no fit comes out).
+MIN_FRAMES_CASES = {
+    "one_rolled": ((12, 24), (("roll", 1, 30.0),), {}),
+    "gross_tilted": ((12, 24), (("heavy", 1, 24, 20.0, 30.0),), {}),
+    "both_rolled": ((12, 24), (("roll", 0, 30.0), ("roll", 1, -30.0)), {}),
+    "three_down_to_two": ((12, 18, 24), (("roll", 1, 40.0), ("roll", 2, 25.0)), {1: PLANE_MISFIT_TEXT}),
+}
+
+
+@pytest.mark.parametrize("case", list(MIN_FRAMES_CASES))
+def test_guard_stops_at_min_frames_and_the_frames_left_keep_their_own_poses(case):
+    thetas, spec, rejected = MIN_FRAMES_CASES[case]
+    assert volume_scan.MIN_FRAMES == 2
+    result, diags, base, turn, calls, _ = _corr_scan(thetas, spec)
+    assert result is not None, f"ScanError with {len(thetas) - len(rejected)} frames left: {diags}"
+    _assert_diagnostics(diags, len(thetas))
+    _assert_wall_plane_fields(result)
+    assert result["wall_plane_moved_deg"] is None, \
+        f"a joint fit came out of frames that fail the guard: moved {result['wall_plane_moved_deg']}; calls {calls}"
+    assert result["wall_plane_disagrees"] is None, result["wall_plane_disagrees"]
+    for e in diags:
+        k = e["frame"]
+        if k in rejected:
+            assert e["used"] is False and e.get("reason") == rejected[k], e
+        else:
+            assert e["used"] is True, f"frame {k} rejected below MIN_FRAMES: {e}; all {diags}"
+            _assert_within_ac6(e, base, turn, "own 8-DoF pose: ")
+    assert result["frames_used"] == len(thetas) - len(rejected), diags
+
+
+# --- item 8, re-line cases (7c-1 reviewer's concerns) ------------------------
+#
+# `_reline_scan` makes the guard reject frame k (as _reject_frame does) and
+# records every `_try_frame(ctx, k, Hpred, Hs)` call (spec: "`_try_frame` from
+# its own H, without the rejected frames' homographies"): before the first
+# _joint_pose call it is the line-up, after it the re-line. From each call it
+# keeps the frame, the neighbour homographies offered (`Hs`, None where a frame
+# lends nothing), the homography it returned and its `_lenders` (spec-named;
+# the layout (H, info dict) was seen at run time, the test skips if it
+# differs). Frames in `fail` have every re-line attempt fail, returned as
+# (None, {"reason": RELINE_FAIL_REASON, "wall_inliers": 0}), as a real attempt
+# that found too few wall inliers returns.
+
+RELINE_FAIL_REASON = "too few wall inliers (test: the re-line attempt was made to fail)"
+# Fields of an attempt that got a homography; a failed attempt has none of them.
+ATTEMPT_FIELDS = ("photo_inliers", "wall_ncc", "wall_ncc_peak", "baseline_cm", "turn_deg")
+
+
+@functools.lru_cache(maxsize=None)
+def _reline_scan(thetas, k, fail=(), first_call_only=False):
+    if _JOINT_POSE is None or _TRY_FRAME is None:
+        pytest.skip("volume_scan has no _joint_pose / _try_frame")
+    tf_params = inspect.signature(_TRY_FRAME).parameters
+    if "k" not in tf_params or "Hs" not in tf_params:
+        pytest.skip(f"_try_frame's signature changed: {inspect.signature(_TRY_FRAME)}")
+    log = {"first": {}, "reline": [], "joint_calls": 0}
+
+    def joint(*args, **kwargs):
+        b = inspect.signature(_JOINT_POSE).bind(*args, **kwargs)
+        corrs = b.arguments.get("corrs")
+        out = _JOINT_POSE(*args, **kwargs)
+        log["joint_calls"] += 1
+        if corrs is not None and k < len(corrs) and corrs[k] is not None \
+                and (not first_call_only or log["joint_calls"] == 1):
+            out = dict(out)
+            out["rejected"] = {**(out.get("rejected") or {}), k: volume_scan.PLANE_MISFIT_REASON}
+            if isinstance(out.get("poses"), dict):
+                out["poses"] = {j: p for j, p in out["poses"].items() if j != k}
+        return out
+
+    def try_frame(*args, **kwargs):
+        b = inspect.signature(_TRY_FRAME).bind(*args, **kwargs)
+        j, hs = b.arguments["k"], b.arguments["Hs"]
+        relining = log["joint_calls"] > 0
+        if relining and j in fail:
+            out = (None, {"reason": RELINE_FAIL_REASON, "wall_inliers": 0})
+        else:
+            out = _TRY_FRAME(*args, **kwargs)
+        if not (isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], dict)):
+            pytest.skip(f"_try_frame returned {type(out).__name__}, not (H, info)")
+        h, info = out
+        rec = {"frame": j, "Hs": [None if x is None else np.array(x, copy=True) for x in hs],
+               "H": None if h is None else np.array(h, copy=True),
+               "ok": h is not None and not info.get("reason"),
+               "lenders": set(info.get("_lenders") or ())}
+        if relining:
+            log["reline"].append(rec)
+        elif rec["ok"] or j not in log["first"]:
+            log["first"][j] = rec
+        return out
+
+    views = [_planar_view(th) for th in thetas]
+    with patch.object(volume_scan, "_joint_pose", joint), patch.object(volume_scan, "_try_frame", try_frame):
+        try:
+            result, diags = _planar_scan([v[0] for v in views]), None
+        except volume_scan.ScanError as e:
+            result, diags = None, e.diagnostics
+    if not log["joint_calls"]:
+        pytest.skip("scan_volume never called _joint_pose")
+    if result is not None:
+        result = json.loads(json.dumps(result))
+        diags = result["frame_diagnostics"]
+    return result, diags, [v[1] for v in views], [v[2] for v in views], log
+
+
+def _borrowed(log, frm, exclude=None):
+    """Frames whose line-up (before the guard) took matches from frame `frm`
+    (and, with `exclude`, not from that frame)."""
+    return sorted(j for j, r in log["first"].items()
+                  if r["ok"] and j != frm and frm in r["lenders"] and (exclude is None or exclude not in r["lenders"]))
+
+
+def _assert_untrusted_never_lend(log, untrusted, what):
+    """No re-line attempt is offered an untrusted frame's homography."""
+    for rec in log["reline"]:
+        for u in untrusted:
+            assert u >= len(rec["Hs"]) or rec["Hs"][u] is None, \
+                f"{what}: frame {rec['frame']} lined up again with untrusted frame {u}'s homography"
+
+
+def _assert_relined_or_tainted(e, what):
+    assert e.get("relined") is True or e.get("reason") == volume_scan.TAINTED_REASON, \
+        f"{what}: frame {e['frame']} borrowed from an untrusted frame, yet neither relined nor {volume_scan.TAINTED_REASON!r}: {e}"
+    if e["used"]:
+        assert e.get("relined") is True, f"{what}: used, but not relined: {e}"
+
+
+# (a) Two frames tainted in the same round, within CHAIN_REACH of each other:
+# neither is lined up again through the other's pose from *before* it was
+# lined up again (only through its new one, once it has one).
+TAINT_TOGETHER = {
+    "chain_end": ((10, 20, 28, 32, 36, 39), 2),
+    "even_arc": ((6, 12, 18, 24, 30, 34), 1),
+}
+
+
+@pytest.mark.parametrize("arc", list(TAINT_TOGETHER))
+def test_frames_tainted_together_dont_reline_through_each_others_old_pose(arc):
+    thetas, k = TAINT_TOGETHER[arc]
+    result, diags, base, turn, log = _reline_scan(thetas, k)
+    tainted = _borrowed(log, k)
+    pairs = [(a, b) for a in tainted for b in tainted if a < b and b - a <= volume_scan.CHAIN_REACH]
+    assert pairs, f"setup: no two frames within CHAIN_REACH borrowed from frame {k}: tainted {tainted}"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[k]["used"] is False and by[k].get("reason") == PLANE_MISFIT_TEXT, by[k]
+    _assert_untrusted_never_lend(log, [k], "rejected frame")
+    new_h = {}
+    for rec in log["reline"]:
+        j = rec["frame"]
+        assert j != k, f"the rejected frame {k} was lined up again: {by[k]}"
+        for o in tainted:
+            if o == j or o >= len(rec["Hs"]) or rec["Hs"][o] is None:
+                continue
+            assert o in new_h and np.array_equal(rec["Hs"][o], new_h[o]), \
+                f"frame {j} lined up again through frame {o}'s homography from before {o} was lined up again"
+        if rec["ok"]:
+            new_h[j] = rec["H"]
+    for j in tainted:
+        _assert_relined_or_tainted(by[j], f"borrowed from rejected frame {k}")
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+    if result is not None:
+        assert result["frames_used"] == sum(e["used"] for e in diags), diags
+
+
+# (b) A frame dropped when lined up again taints the frames that borrowed from
+# it, even ones that never borrowed from the rejected frame.
+DROP_TAINT = ((6, 12, 18, 24, 30, 34), 1, 3)   # (arc, rejected frame, frame whose re-line fails)
+
+
+def test_frame_dropped_when_relined_taints_the_frames_that_borrowed_from_it():
+    thetas, k, j = DROP_TAINT
+    result, diags, base, turn, log = _reline_scan(thetas, k, fail=(j,))
+    assert j in _borrowed(log, k), f"setup: frame {j} didn't borrow from frame {k}: {log['first'].get(j)}"
+    via_j = _borrowed(log, j, exclude=k)
+    assert via_j, f"setup: no frame borrowed from frame {j} without borrowing from frame {k}"
+    assert any(rec["frame"] == j for rec in log["reline"]), f"frame {j} was never lined up again"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[k]["used"] is False and by[k].get("reason") == PLANE_MISFIT_TEXT, by[k]
+    e = by[j]
+    assert e["used"] is False and e.get("relined") is True and e.get("reason") == RELINE_FAIL_REASON, e
+    _assert_untrusted_never_lend(log, [k, j], "rejected or dropped frame")
+    for m in via_j:
+        _assert_relined_or_tainted(by[m], f"borrowed from frame {j}, dropped when lined up again")
+    for o in diags:
+        if o["used"]:
+            _assert_within_ac6(o, base, turn)
+
+
+# (c) A frame lined up again and now unused, that another frame chained from:
+# its entry has served_as_link: true and the re-line attempt's reason, and
+# linked_from as first recorded (spec 7c-1: linked_from and served_as_link
+# describe the original line-up; every other field the new attempt).
+SERVED_RELINE = {
+    "rejected_neighbour": ((20, 30, 33, 35, 36.5), 1, 3),
+    "rejected_link": ((20, 30, 33, 35, 36.5), 2, 3),
+}
+
+
+@pytest.mark.parametrize("case", list(SERVED_RELINE))
+def test_relined_frame_that_fails_keeps_served_as_link_and_its_original_link(case):
+    thetas, k, j = SERVED_RELINE[case]
+    clean, _, _ = _arc_scan_copy(thetas)
+    cby = _by_frame(clean["frame_diagnostics"])
+    chained = [o for o, e in cby.items() if e.get("linked_from") == j and e["used"]]
+    assert cby[j]["used"] and chained, f"setup: frame {j} not used, or no used frame chained from it: {cby}"
+    result, diags, base, turn, log = _reline_scan(thetas, k, fail=(j,))
+    assert j in _borrowed(log, k), f"setup: frame {j} didn't borrow from frame {k}: {log['first'].get(j)}"
+    _assert_diagnostics(diags, len(thetas))  # incl. _assert_one_attempt, which must accept this entry
+    by = _by_frame(diags)
+    e = by[j]
+    assert e["used"] is False and e.get("relined") is True, e
+    assert e.get("reason") == RELINE_FAIL_REASON, f"reason {e.get('reason')!r} is not the re-line attempt's: {e}"
+    assert e.get("served_as_link") is True, f"frame {j} was a chain link for {chained}: {e}"
+    assert e.get("linked_from") == cby[j]["linked_from"], \
+        f"linked_from {e.get('linked_from')!r}, first recorded {cby[j]['linked_from']!r}: {e}"
+    mixed = [f for f in ATTEMPT_FIELDS if f in e]
+    assert not mixed, f"fields {mixed} from the first attempt on an entry for the failed re-line: {e}"
+    assert e.get("wall_inliers", 0) == 0, f"wall_inliers isn't the re-line attempt's (0): {e}"
+    for o in chained:
+        assert by[o].get("linked_from") == j, by[o]
+        _assert_relined_or_tainted(by[o], f"chained from frame {j}, dropped when lined up again")
+    for o in diags:
+        if o["used"]:
+            _assert_within_ac6(o, base, turn)
+
+
+# (d) The rerun of the joint fit leaves out the frames already rejected, whose
+# rejections carry over: the guard rejects frame k on the first call only.
+@pytest.mark.parametrize("arc", list(RELINE_ARCS))
+def test_guard_rejection_carries_over_to_the_rerun(arc):
+    thetas, k = RELINE_ARCS[arc]
+    result, diags, base, turn, log = _reline_scan(thetas, k, first_call_only=True)
+    assert log["reline"], "setup: nothing was lined up again, so there's no rerun"
+    assert log["joint_calls"] >= 2, f"setup: the joint fit wasn't rerun ({log['joint_calls']} call)"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[k]["used"] is False and by[k].get("reason") == PLANE_MISFIT_TEXT, \
+        f"frame {k}, rejected by the first fit, came back in the rerun: {by[k]}"
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+
+
+# --- item 11c: _narrow(pts, photo_min_side) --------------------------------
+#
+# Spec (7d, "How it was built"): inliers lie in a strip when their spread
+# across the strip is under NARROW_OVERLAP_FRAC of the photo's shorter side.
+
+NARROW_SIDE = 1200
+
+
+def _strip(width, length, angle_deg=90.0, n=69, centre=(1568.0, 550.0), seed=3):
+    rng = np.random.default_rng(seed)
+    along, across = rng.uniform(-length / 2, length / 2, n), rng.uniform(-width / 2, width / 2, n)
+    a = math.radians(angle_deg)
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    return np.asarray(centre) + np.outer(along, u) + np.outer(across, v)
+
+
+def _band(across_std, angle_deg=0.0, n=200, seed=4):
+    """Points along a 900 px line with exactly across_std px spread across it."""
+    rng = np.random.default_rng(seed)
+    across = rng.normal(0.0, 1.0, n)
+    across = (across - across.mean()) / across.std() * across_std
+    along = rng.uniform(-450.0, 450.0, n)
+    a = math.radians(angle_deg)
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    return np.array([800.0, 600.0]) + np.outer(along, u) + np.outer(across, v)
+
+
+NARROW_CASES = {
+    "vertical_strip_33px": (_strip(33, 700), True),
+    "horizontal_strip_33px": (_strip(33, 700, angle_deg=0.0, centre=(800.0, 600.0)), True),
+    "diagonal_strip_33px": (_strip(33, 700, angle_deg=35.0, centre=(800.0, 600.0)), True),
+    "spread_cloud": (np.c_[np.random.default_rng(6).uniform(200, 1400, 300),
+                           np.random.default_rng(7).uniform(150, 1050, 300)], False),
+    "no_points": (np.zeros((0, 2)), True),
+    "one_point": (np.array([[800.0, 600.0]]), True),
+    "two_points": (np.array([[100.0, 100.0], [1400.0, 1000.0]]), True),
+    "collinear_diagonal": (np.c_[np.linspace(100, 900, 50), np.linspace(200, 900, 50)], True),
+    "collinear_vertical": (np.c_[np.full(40, 700.0), np.linspace(100, 1100, 40)], True),
+    "half_the_limit": (_band(0.5 * volume_scan.NARROW_OVERLAP_FRAC * NARROW_SIDE), True),
+    "twice_the_limit": (_band(2.0 * volume_scan.NARROW_OVERLAP_FRAC * NARROW_SIDE), False),
+}
+
+
+@pytest.mark.parametrize("case", list(NARROW_CASES))
+def test_narrow(case):
+    pts, want = NARROW_CASES[case]
+    got = volume_scan._narrow(pts.astype(np.float64), NARROW_SIDE)
+    assert bool(got) is want, f"{case}: _narrow -> {got!r}, want {want}"
+
+
+# --- item 11d: the face cap keeps the best-supported faces, in outline order -
+
+def _face_key(f):
+    base = tuple((round(p["x"], 3), round(p["y"], 3)) for p in f.get("base") or [])
+    outline = tuple((round(p["x"], 3), round(p["y"], 3)) for p in f.get("outline") or [])
+    return f.get("method"), base or outline
+
+
+def _edge_index(base, polygon):
+    """Index of the outline edge the base's midpoint lies on (nearest)."""
+    m = np.array([(base[0]["x"] + base[1]["x"]) / 2, (base[0]["y"] + base[1]["y"]) / 2])
+    poly = [np.array([p["x"], p["y"]]) for p in polygon]
+    return min(range(len(poly)), key=lambda i: _seg_dist(m, poly[i], poly[(i + 1) % len(poly)]))
+
+
+def _cyclic_sorted(seq, n):
+    """seq runs once round a cycle of n positions, in one direction."""
+    if len(seq) <= 2:
+        return True
+    fwd = sum((b - a) % n for a, b in zip(seq, seq[1:] + seq[:1]))
+    bwd = sum((a - b) % n for a, b in zip(seq, seq[1:] + seq[:1]))
+    return fwd == n or bwd == n or len(set(seq)) == 1
+
+
+@pytest.mark.parametrize("cap", [2, 3, 4])
+@pytest.mark.parametrize("shape", ["U", "chevron"])
+def test_face_cap_keeps_the_best_supported_faces_in_outline_order(monkeypatch, shape, cap):
+    poly = CONCAVE_OUTLINES[shape]
+    uncapped = _concave_scan(shape)["faces"]
+    if len(uncapped) <= cap:
+        pytest.skip(f"{shape}: only {len(uncapped)} faces uncapped, not more than {cap}")
+    monkeypatch.setattr(volume_scan, "MAX_FACES", cap)
+    faces = _scan([_shifted(dx) for dx in CONCAVE_SHIFTS], polygon=poly)["faces"]
+    assert len(faces) == cap, f"{len(faces)} faces kept under a cap of {cap} with {len(uncapped)} candidates"
+    # Best supported: the kept faces' n_points are the top `cap` of the
+    # candidates' (ties at the cut may go either way).
+    ranked = sorted((f["n_points"] for f in uncapped), reverse=True)
+    assert sorted((f["n_points"] for f in faces), reverse=True) == ranked[:cap], \
+        f"kept n_points {[f['n_points'] for f in faces]}, candidates {[f['n_points'] for f in uncapped]}"
+    # The kept faces are the candidates themselves, in the candidates' order.
+    order = {_face_key(f): i for i, f in enumerate(uncapped)}
+    keys = [_face_key(f) for f in faces]
+    missing = [k for k in keys if k not in order]
+    assert not missing, f"kept faces not among the uncapped candidates: {missing}"
+    pos = [order[k] for k in keys]
+    assert pos == sorted(pos), f"kept faces out of the candidates' order: positions {pos}"
+    for f in faces:
+        assert f["n_points"] == uncapped[order[_face_key(f)]]["n_points"], f
+    # Outline order: the base edges run round the outline in one direction.
+    edges = [_edge_index(f["base"], poly) for f in faces if f.get("method") == "base_edge"]
+    assert _cyclic_sorted(edges, len(poly)), f"base edges not in outline order: edge indices {edges}"
+    edges_all = [_edge_index(f["base"], poly) for f in uncapped if f.get("method") == "base_edge"]
+    assert _cyclic_sorted(edges_all, len(poly)), f"uncapped base edges not in outline order: {edges_all}"
+
+
+# --- item 10: _outside_sign(winding, p, q) ---------------------------------
+#
+# winding is the sign of the outline's shoelace sum, sum(x_i y_{i+1} -
+# x_{i+1} y_i), in image px; the offset from an edge's midpoint points out of
+# the outline, OUTSIDE_PROBE_PX long, for convex and concave outlines and for
+# both vertex orders.
+
+def _px(poly, w=LAT_W, h=LAT_H):
+    return [(p["x"] * w, p["y"] * h) for p in poly]
+
+
+SIGN_OUTLINES = {
+    "hexagon": [(800 + 300 * math.cos(math.pi * k / 3), 600 + 250 * math.sin(math.pi * k / 3)) for k in range(6)],
+    "triangle": [(400.0, 300.0), (1200.0, 350.0), (700.0, 900.0)],
+    "U": _px(CONCAVE_OUTLINES["U"]),
+    "L": _px(CONCAVE_OUTLINES["L"]),
+    "chevron": _px(CONCAVE_OUTLINES["chevron"]),
+    "star": [(800 + (320 if k % 2 == 0 else 130) * math.cos(math.pi * k / 5 - math.pi / 2),
+              600 + (320 if k % 2 == 0 else 130) * math.sin(math.pi * k / 5 - math.pi / 2)) for k in range(10)],
+}
+
+
+def _shoelace_sign(pts):
+    s = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
+    return int(np.sign(s))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["as_listed", "reversed"])
+@pytest.mark.parametrize("shape", list(SIGN_OUTLINES))
+def test_outside_sign_points_out_of_the_outline(shape, reverse):
+    pts = list(reversed(SIGN_OUTLINES[shape])) if reverse else list(SIGN_OUTLINES[shape])
+    winding = _shoelace_sign(pts)
+    assert winding in (-1, 1), winding
+    cnt = np.array(pts, np.float32).reshape(-1, 1, 2)
+    bad = []
+    for i, (p, q) in enumerate(zip(pts, pts[1:] + pts[:1])):
+        p, q = np.array(p, float), np.array(q, float)
+        off = volume_scan._outside_sign(winding, p, q)
+        assert off is not None, f"edge {i}: None"
+        off = np.asarray(off, float).reshape(-1)
+        assert off.shape == (2,) and np.all(np.isfinite(off)), off
+        assert abs(np.linalg.norm(off) - volume_scan.OUTSIDE_PROBE_PX) < 1e-6, f"edge {i}: |offset| {np.linalg.norm(off)}"
+        e = (q - p) / np.linalg.norm(q - p)
+        assert abs(float(np.dot(off, e))) < 1e-6, f"edge {i}: offset {off} not across the edge {e}"
+        m = (p + q) / 2
+        out = cv2.pointPolygonTest(cnt, (float(m[0] + off[0]), float(m[1] + off[1])), False)
+        inside = cv2.pointPolygonTest(cnt, (float(m[0] - off[0]), float(m[1] - off[1])), False)
+        if not (out < 0 and inside > 0):
+            bad.append(f"edge {i} {p.tolist()}->{q.tolist()}: offset {np.round(off, 2).tolist()}")
+    assert not bad, f"{shape} ({'reversed' if reverse else 'as listed'}, winding {winding}): " \
+                    f"offsets not pointing out: " + "; ".join(bad)
+
+
+def test_outside_sign_none_without_a_winding_or_an_edge():
+    p, q = np.array([100.0, 100.0]), np.array([300.0, 100.0])
+    assert volume_scan._outside_sign(0, p, q) is None
+    for w in (1, -1):
+        assert volume_scan._outside_sign(w, p, p.copy()) is None
 
 
 # ---------------------------------------------------------------------------
