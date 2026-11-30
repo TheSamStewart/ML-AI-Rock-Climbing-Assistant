@@ -26,7 +26,8 @@ From `backend/`:
 
 From `mobile/ML-Rock-Climbing-App/`:
 - `npx tsc --noEmit`
-- `npm run lint` (3 lint problems pre-exist)
+- `npm run lint` (`eslint . --max-warnings=0`, whole app; clean)
+- Lint: `cd backend && uv run ruff check .`. CI (`lint.yml`) lints every PR; see `docs/Linting.md`
 
 ## Conventions
 - The backend works in bolt spacings (grid units). Only the app and `worker.py` convert to cm.
