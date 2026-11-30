@@ -1,0 +1,410 @@
+name: Lint
+
+# Issue #58, see docs/Linting.md. On every PR (and pushes to main):
+#   lint           Ruff (backend) + ESLint (app). Applies `ruff check --fix` /
+#                  `eslint --fix` in the runner and saves the result as a patch.
+#                  Fails if there were any problems. Read-only, no secrets.
+#   claude-fix     Only if problems remain after auto-fix. Claude fixes them in
+#                  the runner and explains why. Read-only token; Claude can't
+#                  commit or push. Fails loudly if ANTHROPIC_API_KEY isn't set.
+#   open-fixup-pr  Applies the patch to lint-fixup/pr-<n> and opens (or updates)
+#                  a separate PR into the PR's branch. The only job that can
+#                  write, and it runs no code from the PR.
+#
+# Nothing is ever pushed to the PR's own branch: the human merges the fix-up PR.
+# No loops: PRs opened with GITHUB_TOKEN don't trigger workflows, and the
+# fix-up jobs skip lint-fixup/* branches anyway. Fork PRs are linted, but the
+# fix-up jobs skip them (no secrets, read-only token).
+#
+# Values from the PR (branch names, Claude's text) only reach shell scripts
+# through env vars, never ${{ }} inside `run:`.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  APP_DIR: mobile/ML-Rock-Climbing-App
+  # Ruff from the pinned `lint` group only, not the whole backend.
+  RUFF: uv run --frozen --only-group lint ruff
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      problems: ${{ steps.check.outputs.problems }}
+      autofixed: ${{ steps.fix.outputs.autofixed }}
+      remaining: ${{ steps.fix.outputs.remaining }}
+    steps:
+      - name: Check out the PR's head commit
+        uses: actions/checkout@v4
+        with:
+          # The head commit (not the merge commit), so the auto-fix patch
+          # applies cleanly to the PR's branch.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install uv and set up Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.14"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ env.APP_DIR }}/package-lock.json
+
+      - name: Install app dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint (before auto-fix)
+        id: check
+        run: |
+          set +e
+          echo "::group::Ruff (backend)"
+          (cd backend && $RUFF check . --output-format=github)
+          ruff_rc=$?
+          echo "::endgroup::"
+          echo "::group::ESLint (app)"
+          (cd "$APP_DIR" && npx eslint . --max-warnings=0)
+          eslint_rc=$?
+          echo "::endgroup::"
+          if [ $ruff_rc -ne 0 ] || [ $eslint_rc -ne 0 ]; then
+            echo "problems=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "problems=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ruff_rc=$ruff_rc eslint_rc=$eslint_rc"
+
+      - name: Auto-fix and list what's left
+        id: fix
+        if: steps.check.outputs.problems == 'true'
+        run: |
+          set +e
+          out="$RUNNER_TEMP/lint-results"
+          mkdir -p "$out"
+          (cd backend && $RUFF check . --fix --exit-zero --quiet)
+          (cd "$APP_DIR" && npx eslint . --fix > /dev/null)
+          git diff > "$out/autofix.patch"
+          (cd backend && $RUFF check . --output-format=concise) > "$out/remaining-ruff.txt" 2>&1
+          ruff_rc=$?
+          (cd "$APP_DIR" && npx eslint . --max-warnings=0) > "$out/remaining-eslint.txt" 2>&1
+          eslint_rc=$?
+          [ -s "$out/autofix.patch" ] && autofixed=true || autofixed=false
+          [ $ruff_rc -ne 0 ] || [ $eslint_rc -ne 0 ] && remaining=true || remaining=false
+          echo "autofixed=$autofixed" >> "$GITHUB_OUTPUT"
+          echo "remaining=$remaining" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Lint found problems"
+            echo
+            if [ "$autofixed" = true ]; then
+              echo "**Auto-fixable** (\`ruff check --fix\` / \`eslint --fix\`), in these files:"
+              echo
+              git diff --stat | sed 's/^/    /'
+              echo
+            fi
+            if [ "$remaining" = true ]; then
+              echo "**Still failing after auto-fix** (needs a hand or Claude fix-up):"
+              echo
+              echo '```'
+              [ $ruff_rc -ne 0 ] && cat "$out/remaining-ruff.txt"
+              [ $eslint_rc -ne 0 ] && cat "$out/remaining-eslint.txt"
+              echo '```'
+            fi
+            echo
+            echo "A fix-up PR into this branch is opened for same-repo PRs. Fork PRs: run the fixes locally (see docs/Linting.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload lint results
+        if: steps.check.outputs.problems == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-results
+          path: ${{ runner.temp }}/lint-results/
+          retention-days: 7
+
+      - name: Fail if lint found problems
+        if: steps.check.outputs.problems == 'true'
+        run: |
+          echo "::error title=Lint failed::Ruff and/or ESLint found problems. See the job summary; a fix-up PR follows for same-repo PRs."
+          exit 1
+
+  claude-fix:
+    needs: lint
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      needs.lint.outputs.remaining == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'lint-fixup/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check the ANTHROPIC_API_KEY secret is set
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            msg="ANTHROPIC_API_KEY repo secret is not set, so the Claude fix-up was skipped. The fix-up PR (if any) has the auto-fixes only. Add the secret in Settings > Secrets and variables > Actions."
+            echo "::error title=Claude fix-up skipped::$msg"
+            echo "## Claude fix-up skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Check out the PR's head commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Install uv and set up Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.14"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ env.APP_DIR }}/package-lock.json
+
+      - name: Install app dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm ci --no-audit --no-fund
+
+      - name: Download lint results
+        uses: actions/download-artifact@v4
+        with:
+          name: lint-results
+          path: ${{ runner.temp }}/lint-results
+
+      - name: Apply the auto-fixes and set up Claude's notes folder
+        run: |
+          r="$RUNNER_TEMP/lint-results"
+          if [ -s "$r/autofix.patch" ]; then git apply "$r/autofix.patch"; fi
+          mkdir -p .lint-fixup
+          cp "$r/remaining-ruff.txt" "$r/remaining-eslint.txt" .lint-fixup/
+          printf '%s\n' "<!-- Claude: replace this line with your summary. -->" > .lint-fixup/SUMMARY.md
+
+      - name: Claude fixes the remaining problems
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The job's read-only token, so the action needs no GitHub App and
+          # can't push. Committing is done by open-fixup-pr instead.
+          github_token: ${{ github.token }}
+          prompt: |
+            You are fixing lint errors in this repository's working tree for pull request #${{ github.event.pull_request.number }}.
+            The auto-fixable problems have already been fixed (ruff check --fix, eslint --fix).
+            What is still failing is listed in .lint-fixup/remaining-ruff.txt (backend, Ruff) and
+            .lint-fixup/remaining-eslint.txt (app, ESLint).
+
+            Rules:
+            - Read CLAUDE.md first and follow its conventions (bolt-spacing units, angle sign convention,
+              never remove the app's wall-angle degree readout).
+            - Fix only what the linters report, with the smallest change that keeps behaviour the same.
+              Don't reformat, refactor or touch unrelated code. Don't change lint config or add
+              suppressions (noqa / eslint-disable) unless a real fix is impossible; if so, say why.
+            - Don't commit, push, or create files. Edit existing files only.
+            - Check your work: from backend/ run `uv run --frozen --only-group lint ruff check .`;
+              from mobile/ML-Rock-Climbing-App/ run `npx eslint . --max-warnings=0`.
+            - Finally, replace the placeholder line in .lint-fixup/SUMMARY.md with a short Markdown
+              summary for the PR author: for each fix, the file, the rule, what you changed and why
+              it is safe. List anything you could not fix, and why.
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 40
+            --permission-mode default
+            --allowedTools "Read,Edit,Glob,Grep,Bash(uv run --frozen --only-group lint ruff check:*),Bash(npx eslint:*)"
+            --disallowedTools "Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
+
+      - name: Save Claude's changes as a patch
+        if: always()
+        run: |
+          set +e
+          out="$RUNNER_TEMP/claude-fixup"
+          mkdir -p "$out"
+          [ -f .lint-fixup/SUMMARY.md ] && cp .lint-fixup/SUMMARY.md "$out/SUMMARY.md"
+          rm -rf .lint-fixup
+          ruff_out=$(cd backend && $RUFF check . --output-format=concise 2>&1); ruff_rc=$?
+          eslint_out=$(cd "$APP_DIR" && npx eslint . --max-warnings=0 2>&1); eslint_rc=$?
+          : > "$out/still-failing.txt"
+          [ $ruff_rc -ne 0 ] && echo "$ruff_out" >> "$out/still-failing.txt"
+          [ $eslint_rc -ne 0 ] && echo "$eslint_out" >> "$out/still-failing.txt"
+          git diff > "$out/fixup.patch"
+          { echo "## Claude fix-up"; echo; cat "$out/SUMMARY.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Claude's patch
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-fixup
+          path: ${{ runner.temp }}/claude-fixup/
+          retention-days: 7
+
+  open-fixup-pr:
+    needs: [lint, claude-fix]
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      needs.lint.outputs.problems == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'lint-fixup/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.head_ref }}
+      FIXUP_BRANCH: lint-fixup/pr-${{ github.event.pull_request.number }}
+      CLAUDE_RESULT: ${{ needs.claude-fix.result }}
+      REMAINING: ${{ needs.lint.outputs.remaining }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the PR's head commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Download lint results
+        uses: actions/download-artifact@v4
+        with:
+          name: lint-results
+          path: ${{ runner.temp }}/lint-results
+
+      - name: Download Claude's patch
+        if: needs.claude-fix.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: claude-fixup
+          path: ${{ runner.temp }}/claude-fixup
+
+      - name: Commit the fixes to the fix-up branch
+        id: commit
+        run: |
+          c="$RUNNER_TEMP/claude-fixup"
+          l="$RUNNER_TEMP/lint-results"
+          if [ -s "$c/fixup.patch" ]; then patch="$c/fixup.patch"; by=claude
+          elif [ -s "$l/autofix.patch" ]; then patch="$l/autofix.patch"; by=autofix
+          else
+            echo "No changes to propose (nothing auto-fixable and no Claude fix)."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git apply "$patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Lint fix-up for #$PR_NUMBER ($by)"
+          # The fix-up branch is bot-owned and rebuilt on every run.
+          git push --force origin "HEAD:refs/heads/$FIXUP_BRANCH"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "by=$by" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the fix-up PR
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          BY: ${{ steps.commit.outputs.by }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          c="$RUNNER_TEMP/claude-fixup"
+          l="$RUNNER_TEMP/lint-results"
+          {
+            echo "Lint fix-up for #$PR_NUMBER. Merge it into \`$HEAD_REF\` to clear the Lint check, or close it and fix by hand."
+            echo
+            echo "**Review before merging**: this PR was made by CI, and its own checks don't run automatically (GitHub doesn't trigger workflows for PRs opened by GITHUB_TOKEN). The Lint check re-runs on #$PR_NUMBER once this is merged."
+            echo
+            if [ -s "$l/autofix.patch" ]; then
+              echo "## Auto-fixes (\`ruff check --fix\` / \`eslint --fix\`)"
+              echo
+              echo "Mechanical fixes such as import sorting and unused imports:"
+              echo
+              git apply --numstat "$l/autofix.patch" | awk '{print "- `" $3 "` (+" $1 " / -" $2 ")"}'
+              echo
+            fi
+            echo "## Claude's fixes"
+            echo
+            if [ "$BY" = claude ]; then
+              if grep -q "Claude: replace this line" "$c/SUMMARY.md" 2>/dev/null || [ ! -s "$c/SUMMARY.md" ]; then
+                echo "_Claude changed files but didn't write a summary. Check the diff._"
+              else
+                cat "$c/SUMMARY.md"
+              fi
+            elif [ "$REMAINING" != true ]; then
+              echo "Not needed: nothing was left after the auto-fixes."
+            elif [ "$CLAUDE_RESULT" = failure ]; then
+              echo "**Didn't run or failed.** The most likely cause is that the \`ANTHROPIC_API_KEY\` repo secret isn't set. See the claude-fix job in the [workflow run]($RUN_URL). The problems below still need fixing by hand."
+            else
+              echo "Claude made no changes (job result: $CLAUDE_RESULT). See the [workflow run]($RUN_URL)."
+            fi
+            echo
+            still="$c/still-failing.txt"
+            [ "$BY" = claude ] || still=""
+            if [ -n "$still" ] && [ -s "$still" ]; then
+              echo "## Still failing"; echo; echo '```'; cat "$still"; echo '```'
+            elif [ "$BY" != claude ] && [ "$REMAINING" = true ]; then
+              echo "## Still failing"; echo; echo '```'
+              cat "$l/remaining-ruff.txt" "$l/remaining-eslint.txt"
+              echo '```'
+            fi
+            echo
+            echo "---"
+            echo "Workflow run: $RUN_URL · see docs/Linting.md"
+            [ "$BY" = claude ] && echo "_Generated by [Claude Code](https://claude.ai/code)_"
+          } > "$body"
+          existing=$(gh pr list --head "$FIXUP_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --body-file "$body"
+            echo "Updated fix-up PR #$existing" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh pr create --base "$HEAD_REF" --head "$FIXUP_BRANCH" \
+              --title "Lint fix-up for #$PR_NUMBER" --body-file "$body" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  close-stale-fixup:
+    # Lint is clean again (e.g. fixed by hand): close a leftover fix-up PR.
+    needs: lint
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.lint.outputs.problems == 'false' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.head_ref, 'lint-fixup/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      FIXUP_BRANCH: lint-fixup/pr-${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Close the fix-up PR if there is one
+        run: |
+          n=$(gh pr list --head "$FIXUP_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$n" ]; then
+            gh pr close "$n" --delete-branch --comment "Lint is clean on the PR now, so this fix-up isn't needed."
+          else
+            echo "No open fix-up PR."
+          fi
