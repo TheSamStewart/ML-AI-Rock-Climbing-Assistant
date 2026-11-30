@@ -137,6 +137,7 @@ jobs:
           name: lint-results
           path: ${{ runner.temp }}/lint-results/
           retention-days: 7
+          overwrite: true
 
       - name: Fail if lint found problems
         if: steps.check.outputs.problems == 'true'
@@ -146,8 +147,10 @@ jobs:
 
   claude-fix:
     needs: lint
+    # !cancelled(), not always(): a run cancelled by a newer push must not
+    # go on to touch the fix-up PR.
     if: >-
-      always() &&
+      !cancelled() &&
       github.event_name == 'pull_request' &&
       needs.lint.outputs.remaining == 'true' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -239,7 +242,7 @@ jobs:
             --disallowedTools "Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
 
       - name: Save Claude's changes as a patch
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           set +e
           out="$RUNNER_TEMP/claude-fixup"
@@ -255,17 +258,18 @@ jobs:
           { echo "## Claude fix-up"; echo; cat "$out/SUMMARY.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Claude's patch
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: claude-fixup
           path: ${{ runner.temp }}/claude-fixup/
           retention-days: 7
+          overwrite: true
 
   open-fixup-pr:
     needs: [lint, claude-fix]
     if: >-
-      always() &&
+      !cancelled() &&
       github.event_name == 'pull_request' &&
       needs.lint.outputs.problems == 'true' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -287,6 +291,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          # The write token isn't stored in .git/config; the push below
+          # passes it explicitly.
+          persist-credentials: false
 
       - name: Download lint results
         uses: actions/download-artifact@v4
@@ -295,6 +302,7 @@ jobs:
           path: ${{ runner.temp }}/lint-results
 
       - name: Download Claude's patch
+        id: claude_dl
         if: needs.claude-fix.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -307,26 +315,51 @@ jobs:
         run: |
           c="$RUNNER_TEMP/claude-fixup"
           l="$RUNNER_TEMP/lint-results"
-          if [ -s "$c/fixup.patch" ]; then patch="$c/fixup.patch"; by=claude
+          # Claude may only touch source files. Its input is PR-controlled, so
+          # a patch that changes CI, lint config, dependencies or agent config
+          # is dropped and only the auto-fixes are proposed.
+          protected='^(\.github/|\.claude/|CLAUDE\.md$)|(^|/)(eslint\.config\.js|pyproject\.toml|uv\.lock|package(-lock)?\.json)$'
+          if [ -s "$c/fixup.patch" ]; then
+            bad=$(git apply --numstat "$c/fixup.patch" | cut -f3- | grep -E "$protected" || true)
+            if [ -n "$bad" ]; then
+              echo "::warning title=Claude patch rejected::It touched protected files: $(echo $bad)"
+              printf '%s\n' "$bad" > "$RUNNER_TEMP/rejected-paths.txt"
+            fi
+          fi
+          if [ -s "$c/fixup.patch" ] && [ ! -s "$RUNNER_TEMP/rejected-paths.txt" ]; then
+            patch="$c/fixup.patch"; by=claude
           elif [ -s "$l/autofix.patch" ]; then patch="$l/autofix.patch"; by=autofix
           else
-            echo "No changes to propose (nothing auto-fixable and no Claude fix)."
+            echo "No changes to propose (nothing auto-fixable and no usable Claude fix)."
             echo "pushed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git apply "$patch"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Lint fix-up for #$PR_NUMBER ($by)"
+          git commit -qam "Lint fix-up for #$PR_NUMBER ($by)"
           # The fix-up branch is bot-owned and rebuilt on every run.
-          git push --force origin "HEAD:refs/heads/$FIXUP_BRANCH"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/$FIXUP_BRANCH"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
           echo "by=$by" >> "$GITHUB_OUTPUT"
+
+      - name: Close the old fix-up PR if there's nothing new to propose
+        if: steps.commit.outputs.pushed == 'false'
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          n=$(gh pr list --head "$FIXUP_BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$n" ]; then
+            gh pr close "$n" --comment "Out of date: the latest run on #$PR_NUMBER had nothing to propose. See $RUN_URL"
+          fi
 
       - name: Open or update the fix-up PR
         if: steps.commit.outputs.pushed == 'true'
         env:
           BY: ${{ steps.commit.outputs.by }}
+          CLAUDE_DL: ${{ steps.claude_dl.outcome }}
+          GH_REPO: ${{ github.repository }}
         run: |
           body="$RUNNER_TEMP/body.md"
           c="$RUNNER_TEMP/claude-fixup"
@@ -341,7 +374,7 @@ jobs:
               echo
               echo "Mechanical fixes such as import sorting and unused imports:"
               echo
-              git apply --numstat "$l/autofix.patch" | awk '{print "- `" $3 "` (+" $1 " / -" $2 ")"}'
+              git apply --numstat "$l/autofix.patch" | awk -F'\t' '{print "- `" $3 "` (+" $1 " / -" $2 ")"}'
               echo
             fi
             echo "## Claude's fixes"
@@ -352,6 +385,12 @@ jobs:
               else
                 cat "$c/SUMMARY.md"
               fi
+            elif [ -s "$RUNNER_TEMP/rejected-paths.txt" ]; then
+              echo "**Claude's patch was dropped** because it changed files it isn't allowed to (CI, lint config, dependencies or agent config):"
+              echo; sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/rejected-paths.txt"; echo
+              echo "Only the auto-fixes are here. The problems below still need fixing by hand."
+            elif [ "$CLAUDE_RESULT" = success ] && [ "$CLAUDE_DL" != success ]; then
+              echo "**Claude ran, but its patch couldn't be downloaded** (artifact step: $CLAUDE_DL). See the [workflow run]($RUN_URL)."
             elif [ "$REMAINING" != true ]; then
               echo "Not needed: nothing was left after the auto-fixes."
             elif [ "$CLAUDE_RESULT" = failure ]; then
@@ -363,10 +402,10 @@ jobs:
             still="$c/still-failing.txt"
             [ "$BY" = claude ] || still=""
             if [ -n "$still" ] && [ -s "$still" ]; then
-              echo "## Still failing"; echo; echo '```'; cat "$still"; echo '```'
+              echo "## Still failing"; echo; echo '```'; head -n 150 "$still"; echo '```'
             elif [ "$BY" != claude ] && [ "$REMAINING" = true ]; then
               echo "## Still failing"; echo; echo '```'
-              cat "$l/remaining-ruff.txt" "$l/remaining-eslint.txt"
+              cat "$l/remaining-ruff.txt" "$l/remaining-eslint.txt" | head -n 150
               echo '```'
             fi
             echo
@@ -374,6 +413,12 @@ jobs:
             echo "Workflow run: $RUN_URL · see docs/Linting.md"
             [ "$BY" = claude ] && echo "_Generated by [Claude Code](https://claude.ai/code)_"
           } > "$body"
+          # GitHub caps PR bodies at 65,536 characters.
+          if [ "$(wc -c < "$body")" -gt 60000 ]; then
+            head -c 60000 "$body" > "$body.cut"
+            printf '\n\n_(Cut short: see the workflow run for everything.)_\n' >> "$body.cut"
+            mv "$body.cut" "$body"
+          fi
           existing=$(gh pr list --head "$FIXUP_BRANCH" --state open --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --body-file "$body"

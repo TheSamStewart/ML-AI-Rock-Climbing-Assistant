@@ -48,4 +48,7 @@ Lint both halves of the project automatically on every pull request, fix what ca
   - Same-repo PRs only for the fix-up jobs; forks are linted but skipped for fix-ups, with a note.
   - No loops: PRs opened with `GITHUB_TOKEN` don't trigger workflows, and fix-up jobs skip `lint-fixup/*` branches.
   - One run at a time per PR (`concurrency`, cancel in progress); a re-run updates the same fix-up branch and PR.
+  - Claude's patch may touch source files only: a patch that changes `.github/`, `.claude/`, `CLAUDE.md`, `eslint.config.js`, `pyproject.toml`, `uv.lock` or `package*.json` is dropped (only the auto-fixes are proposed). Its input is PR-controlled, so the prompt alone isn't relied on.
+  - Accepted risk: in `claude-fix`, `npx eslint` runs the PR's ESLint config and `node_modules` in a process that has `ANTHROPIC_API_KEY`. Only same-repo PRs reach this job, and their authors can already read secrets via a `pull_request` workflow edit, so it isn't an escalation.
+  - Cancelled runs (a newer push) don't touch the fix-up PR (`!cancelled()`, not `always()`); a run with nothing to propose closes a stale fix-up PR.
   - Rejected: `workflow_run` with secrets (runs in base context and would need to handle untrusted code); letting `claude-code-action` push to the PR branch.
