@@ -10,14 +10,15 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 2 | App: burst camera, scan button, face overlay | ✅ Done 2026-11-25 |
 | 3 | Gym trial 1 and write-up | ✅ Done 2026-11-27 (trial: no-go) |
 | 4 | Replay tool: baseline on the saved scans, sign check | ✅ Done 2026-11-27 (baseline: AC 6 0/7, AC 7 2/4; no sign bug) |
-| 5 | Chained line-up, pose check | ✅ Done 2026-11-27 (AC 6: 6/7 real, 3/3 synthetic paths) |
+| 5 | Chained line-up, pose check | ✅ Done 2026-11-27, met except 104222 (AC 6: 6/7 real; the pyramid lines up 5/8, needs 6; 3/3 synthetic paths) |
 | 6 | Focal length of the app's photos | ✅ Done 2026-11-27 (2884 px; bolt-grid check median 2891) |
-| 7 | Faces from base edges (supporting planes) | ✅ Done 2026-11-27 (AC 7: 4/4 signs) |
-| 7b | Review fixes from the slices 3–7 review (spec "Slice 7b: review fixes": 4 decisions, docs, code, tests) | ☐ To do |
-| 7c | Face outlines: ridge-line outlines, no overlapping faces, visibility test back, faces off the wall, faces under holds (from the human's overlay notes; see "Known issues" in the slices 5–7 entry, which calls this "slice 7b": split into 7b/7c on 2026-11-27) | ☐ To do |
+| 7 | Faces from base edges (supporting planes) | ◐ Partial 2026-11-27 (AC 7: 4/4 signs, in-sample; outlines don't follow the real faces yet → 7c) |
+| 7b | Review fixes from the slices 3–7 review (spec "Slice 7b: review fixes": 4 decisions, docs, code, tests) | ✅ Done 2026-11-28 (all 16 handled, item 12 reverted); reviewed with 7d on 2026-11-30 |
+| 7d | Chained pose accuracy (from the 7b tests; next, before 7c) | ✅ Done 2026-11-30 (shared wall plane + rigid poses; the 3 arc tests pass; replay AC 6 6/7, AC 7 4/4, median 16.0°; `arc_photo_position` per-frame only) |
+| 7c | **Next.** Face outlines (plus the wedge/arc face and no faces on a flat region, from the 7b tests): ridge-line outlines, no overlapping faces, visibility test back, faces off the wall, faces under holds (from the human's overlay notes; see "Known issues" in the slices 5–7 entry, which calls this "slice 7b": split into 7b/7c on 2026-11-27) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** review slices 3–7 and `/checkpoint` (the reviewer subagent has reviewed them, 2026-11-27; findings are in spec "Slice 7b: review fixes"). Before committing, check `scan_trial_2026-11-27/` (review fix 16). At `/start-slice 7b`, the 4 decisions in that list; the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
+**Needs from the human:** review 7b + 7d (one uncommitted diff) and `/checkpoint`; then `/start-slice 7c`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
 
 **Trial 1 findings** (from the saved scans, 2026-11-27; details in `backend/field_captures_volumes/scan_trial_2026-11-27/README.md`):
 - **Line-up:** only the 2 successful scans have `frame_diagnostics`. In both, only burst photos 0–1 matched the photo; photos 2+ got 10–64 wall matches and were rejected. The 5 failed scans store only the error, because the `ScanError` fires before the diagnostics are returned, so each posed at most 1 photo. The human walked an arc, turned the phone to keep the volume centred, and lowered it after the photo; by photo 5 or so the wall is seen from 45°+ to the side. Some photos are blurred (104222's photos 2 and 5: Laplacian variance 28 at half resolution, vs 92–122 for its rejected photos 3, 6 and 7). But blur doesn't explain the rejections: sharp photos were rejected too. Every photo is matched only against the anchor photo, never against its neighbour.
@@ -30,7 +31,9 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - #36: the bolt spacing setting was back at 20 cm in trial 1 (see above). Worth checking in #36's Settings check that it persists.
 - #55 (new, 2026-11-27): the whole-wall switch can be flipped while a submit is in flight, which does nothing. An agent is fixing it on `fix/55-whole-wall-switch` (the human allowed it this once).
 
-**Checklist for trial 2:** bolt spacing set to 25 cm; measure each face from vertical with + / − as in trial 1; note which app face number each measurement belongs to.
+**Checklist for trial 2:** bolt spacing set to 25 cm; measure each face from vertical with + / − as in trial 1; note which app face number each measurement belongs to. **Also measure the wall itself beside every scanned volume** (level on the flat wall next to it, + overhang / − slab; it goes in `wall_angle_beside_deg`). Why (2026-11-30): on trial 1's 113654 the bolt grid said −16.6° and the burst photos said −0.4°, with no wall reading to tell which was right, and that volume can't be re-measured. Prefer at least one volume low on the wall, near the floor, as 113654 was.
+
+**App change at the end of the volume feature** (human, 2026-11-30): when volume scans reach climbers, the app reads the result's `wall_plane_disagrees` and asks for a rescan when it's `true` or `null` (unchecked), keeping the degree readout. See the spec's slice 7d decisions.
 
 **Docs to update when #38 is done:** `decisions.md` (trial-1 no-go and why; the line-up method; how the focal length is handled), `testing.md` (the replay tool and the trial scans as reference data), `architecture.md` if `volume_scan.py`'s pipeline changes.
 
@@ -66,6 +69,173 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-11-30 · Slice 7d: Chained pose accuracy
+
+**Status:** Complete. `arc_photo_position` was decided after the entry was first written: per-frame only (human, 2026-11-30; see Decisions). The code was mostly written on 2026-11-28 with no entry; this entry covers it and the 2026-11-30 review fixes. 7b and 7d are one uncommitted diff.
+
+**What changed**
+- `backend/wall_analysis/volume_scan.py`:
+  - **`_joint_pose`** (2026-11-28): one wall plane and a rigid pose per lined-up frame, fitted together (Gauss-Newton, Huber, prior `JOINT_PRIOR_DEG`), with a gross-error guard. Supporting changes: `_rot`, the `JOINT_*` constants, `_line_up` returning `corrs`, and the result field `wall_plane_moved_deg`. The photo's R, t move onto the fitted plane.
+  - **2026-11-30 fixes** (first review):
+    - IRLS with sqrt(W); the weights were applied twice before.
+    - It always returns `{"rejected", "poses"}`, with `poses` None when there's no fit. `scan_volume` keeps the guard's rejections either way.
+    - The guard compares the rotation between the rigid and 8-DoF poses, and the distance between their camera centres; it used to compare the sizes of the turns and baselines.
+    - The reasons are now constants: `FEW_PLANE_INLIERS_REASON`, `PLANE_MISFIT_REASON`.
+  - **`_refine`:** a neighbour's matches up to `BEYOND_PHOTO_FRAC` past the photo's edges, used only when `_narrow` says the frame's inliers inside the photo lie in a strip (`NARROW_OVERLAP_FRAC` 5%). They're guided by `BEYOND_GUIDE_PX` and then the RANSAC tolerance, followed by a least-squares refit.
+  - **`WALL_PLANE_DISAGREE_DEG`** (8°) and the result field `wall_plane_disagrees`.
+  - **Diagnostics:** the `served_as_link` rule is applied after frames are marked used.
+- `backend/api/main.py` `_save_scan`: falls back to `repr` and catches `TypeError` / `ValueError`, so a result `float()` can't convert still gives a saved 422, not a 500.
+- `backend/accuracy_checks/eval_volume_scan.py`:
+  - 2026-11-28: `_lineup_ok`, `_unpaired`, and handling of a null truth entry.
+  - 2026-11-30: carries and prints `wall_plane_moved_deg` / `wall_plane_disagrees`, with a WARNING line.
+- **Tests (Tester):**
+  - `tests/test_volume_scan.py`, 2026-11-28: `_ac6_baseline_tol_cm`; the `arc_photo_position` and `arc_wide_gap` sweeps; `served_as_link`; the concave outline; the face cap.
+  - `tests/test_volume_scan.py`, 2026-11-30: the wall-plane fields; the exact shared-plane reasons; rejections kept with no fit; the 422 on values that can't be converted; a 20° / 40° roll injection for the guard.
+  - `tests/test_eval_volume_scan.py`: the 7d section.
+- **Docs:**
+  - `spec.md`: the 7d decisions; Outputs gets the two fields; the 7d done-when.
+  - `milestone.md`: two cross-issue decisions (the two readouts until #36; the cm-threshold exception).
+  - `40-fable-review/spec.md`: the README item.
+  - `handover.md`: the trial-2 checklist (measure the wall beside every volume) and the end-of-feature app change.
+
+**Results**
+- **Full suite:** `uv run python -m pytest` → **1112 passed, 2 failed, 4 skipped, 2 xfailed** (15 min 13 s):
+  - `test_planar_sweep_used_frames_within_ac6_pose_tolerance[arc_photo_position]`: 3 of 5 lined up, `lineup_needed(5)` = 4.
+    - The 0° frame has no baseline.
+    - The 42° frame shares no wall with the photo ("too few wall inliers").
+    - The used frames are within 0.2 cm.
+    - Human to decide.
+  - `test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc]`: goes to 7c item 6, unchanged.
+- **Fast, the two volume files:** 311 passed, 1 failed (`arc_photo_position`), 1 skipped.
+- **After the `arc_photo_position` decision** (Tester: `PLANAR_SWEEPS_PER_FRAME_ONLY = {"arc_photo_position"}`): `test_planar_sweep_used_frames_within_ac6_pose_tolerance` → 6 passed. The full suite wasn't rerun, so the expected result is 1 failure (the wedge/arc, 7c item 6).
+- **After `wall_plane_disagrees` became nullable** (Tester: `_assert_wall_plane_fields`, the no-fit and endpoint cases, and new replay tests `test_run_one_carries_the_wall_plane_fields` and `test_report_prints_unchecked_and_warning`): the two volume files, fast tests → **316 passed, 1 skipped**.
+- **Replay** (`accuracy_checks.eval_volume_scan`):
+  - AC 6 **6/7** (6/7, 8/8, 5/8, 8/9, 8/9, 9/9, 7/9).
+  - AC 7 **4/4**.
+  - Median face error **16.0°**, max 29.8°. Before 7d it was 10.5° / 32.5°; with 7d's weight bug, 26.1°.
+  - The plane moves 0.9–5.0° on six scans and 18.9° on 113654, which is flagged.
+  - Seconds per scan weren't compared before and after.
+- **Not run:** `eval_field`, `eval_scale`, `eval_angle` (no scale, angle, bolt or detection change). No app files changed.
+- **Done-when:**
+  - The 3 arc tests pass: **met**.
+  - AC 6 on the replay stays at 6/7 or better: **met** (6/7).
+  - AC 7 holds: **met** (4/4).
+  - AC 1: **met except the known wedge/arc case** (7c item 6).
+
+**Decisions** (recorded in spec: yes)
+- Shared wall plane + rigid poses, kept (human, 2026-11-28).
+- AC 6 baseline tolerance is max(2 cm, 2%) (human, 2026-11-28).
+- Matches beyond the photo (human, 2026-11-30): only for narrow-overlap frames. Using them for every frame dropped 103720 to 5/7.
+- Flag the wall plane disagreement, don't cap it (human, 2026-11-30). The app's rescan prompt comes at the end of the volume feature.
+- `arc_photo_position` is per-frame only (human, 2026-11-30). It catches a wrongly accepted pose; its 75% line-up count can't be met by design.
+
+- `wall_plane_disagrees` is `null` with no joint fit (human, 2026-11-30, reviewer concern 3).
+- The reviewer's concerns, split (human, 2026-11-30):
+  - **Into 7c** (items 8–11): borrowed matches from a rejected frame; the guard rejects the worst first; `_outside_sign` from the polygon's winding; the weak tests, a `_narrow` unit test, and the face cap's choice rule.
+  - **Wait:** the beyond-photo matches' leverage on the plane (no real scan uses that path yet; trial 2 shows whether it matters); `linked_from` loops (diagnostics only); a non-dict `truth.json` entry stopping `report()` (dev tooling).
+
+**Questions for the human**
+- None open from 7d.
+
+**Known issues / context for the next session**
+- **Reviewer, 2026-11-30: nothing high.** Medium:
+  1. Matches beyond the photo enter `_joint_pose` with leverage on the shared plane. They're extrapolated through a neighbour's 8-DoF H.
+  2. A guard rejection doesn't reach frames that borrowed matches from the rejected frame.
+  3. `wall_plane_disagrees` is false with no fit (question above).
+- **Reviewer, low:**
+  - `_narrow` measures how the inliers are spread, not the overlap; it returns True below 3 points.
+  - The guided refit runs even when nothing beyond is selected, and doesn't re-check narrowness.
+  - Some tests are weaker than their names: the misfit test accepts either reason; the few-inliers test only reaches the pre-filter; there's no `_narrow` unit test.
+  - `linked_from` loops (still open).
+  - A non-dict truth entry still stops `report()`.
+  - The guard drops every bad frame in one pass, not the worst first.
+  - The beyond region adds runtime.
+  - `_outside_sign`'s 6 px probe and the face cap's choice rule are still open from 7b.
+- No real trial frame seems to take the narrow path: the replay is identical with it on or off. So the beyond-photo code is only exercised by the synthetic arcs.
+- The 7d face numbers are worse than before 7d (16.0° against 10.5°): the slice 7 thresholds were tuned on misregistered geometry (spec). 7c re-tunes them.
+- `/checkpoint` must stage the untracked `image_1/image_1.txt` and the deleted `actual vs yield.txt`.
+
+**Human:** Reviewed: no · Notes:
+
+### 2026-11-28 · Slice 7b: Review fixes from the slices 3–7 review
+
+**Status:** Complete, but **not yet reviewed**: the reviewer subagent was stopped before it reported. Run it first next session.
+
+**What changed**
+- `backend/wall_analysis/volume_scan.py`:
+  - **Fix 7, `_line_up` diagnostics:** each frame keeps one attempt record. For a used frame it's the attempt that lined it up. For an unused frame it's the attempt whose pose became its chain link, else the one that got furthest through the pose check (`_STAGE`, then the most `wall_inliers`).
+    - `served_as_link: true` marks an unused frame that another frame was chained from.
+    - `wall_matches` is per frame.
+    - `linked_from` is now on unused frames too.
+  - **Fix 13, `_refine`:** a neighbour's singular H is skipped (`LinAlgError`), and non-finite back-projected points are ignored.
+  - **Fix 11, `_base_edge_faces`:** the outward direction comes from the mask (new `_outside_sign`, `OUTSIDE_PROBE_PX` 6), falling back to the centroid. It changes nothing on the trial scans; it matters for concave outlines.
+  - **Fix 9:** base-edge faces count toward `MAX_FACES` (the best supported are kept, in outline order).
+  - **Fix 10:** the line-up failure message now reads "…in frame while you move the phone."
+  - **Fix 12, tried and reverted:**
+    - Taking a face's on-plane points away from the dense fit dropped the synthetic wedge's accurate −55.6° face, and AC 1 failed.
+    - Only the support is taken, as before. The overlapping faces are left to 7c item 2.
+- `backend/api/main.py`, fix 14: the success body is checked with `json.dumps(..., allow_nan=False)`. A NaN or infinity gives a saved 422, not a 500.
+- `backend/accuracy_checks/eval_volume_scan.py`, fix 8:
+  - `run_one` wraps `_run_one` and never raises. A bad scan becomes an `error` entry.
+  - Overlay errors are caught.
+  - The report marks "(chain link)".
+- `backend/field_captures_volumes/scan_trial_2026-11-27/`, fix 16: `image_1/actual vs yield.txt` is now `image_1/image_1.txt`, and two notes are toned down.
+- **Docs:**
+  - `spec.md`:
+    - The 7b decisions.
+    - Outputs: `method`, `base`, `points`, `wall_features`, `focal_px`, `focal_check_px`, `photo_axis_ratio`.
+    - Contracts block "Changed in slices 6–7, and slice 7b", and the slice-7 pairing rule.
+    - AC 1: the arc and height paths. AC 7: the in-sample note.
+    - The Faces decision marked revised.
+    - New slice 7d; 7c gains items 6–7.
+  - `milestone.md`: 4–7d.
+  - Also on this branch: `docs/milestones/v0.2/40-fable-review/spec.md` gets the README update item (the human, for #40).
+- **Tests (Tester):** in `tests/test_volume_scan.py` and `tests/test_eval_volume_scan.py`:
+  - `_focal_px`, `focal_check_px` and the face shape and cap
+  - pairing by the base probe
+  - the diagnostics rules (also asserted on every old test)
+  - the message wording, the degenerate and singular frames, and the NaN 422s
+  - `run_one` crash cases
+  - AC 1 on the arc and height paths
+  - planar arc sweeps with known poses
+
+  18 of the new fast tests fail on the code before 7b.
+
+**Results**
+- **Full suite:** `uv run python -m pytest` → **1065 passed, 4 failed, 4 skipped, 2 xfailed**. All 4 failures were there before 7b (they fail on its code too, or worse) and are now in slices:
+  - `test_planar_sweep_used_frames_within_ac6_pose_tolerance[arc_thinned, arc_dropping, arc_mixed]`: chained frames pass the pose check while 3–16 cm and 1.5–5° off. Goes to **7d**.
+  - `test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc]`: the left face reads 4.3° for 21.5° (max error 17.2°). Goes to **7c** item 6.
+- **Fast, the two files** (from the Tester, before the item 12 revert): 264 passed, 3 failed, 1 skipped. Those 3 were item 12's regressions, and they pass after the revert.
+- **Replay** (`accuracy_checks.eval_volume_scan`): same as before 7b in faces, depths and summary. AC 6 6/7 (6/7, 8/8, 5/8, 9/9, 8/9, 9/9, 7/9); AC 7 4/4; median error 10.5°, max 32.5°. Only the diagnostics columns differ, as fix 7 intends.
+- **`eval_field`:** unchanged. Angles: median 1.2°, p90 3.5°, max 5.2°. Distances: 9/9 within margin. Scale, angle, bolt and detection code weren't touched, so `eval_scale` and `eval_angle` weren't run.
+- **Done-when:**
+  - Every review item is fixed or has a recorded decision: met (item 12 reverted, with the decision recorded).
+  - The replay numbers are unchanged: met.
+  - AC 1 still holds: met on the step path. The newly added arc clause is not met on the wedge, and that goes to 7c.
+  - AC 7 still holds: met.
+
+**Decisions** (recorded in spec: yes)
+- AC 6 stays as written, and slice 5 is "met except 104222".
+- Slice 7 is Partial.
+- The two wall-angle readouts stay for now; #36 aligns `/detect`.
+- The cm thresholds are an accepted exception.
+- `linked_from` is a `frame` index.
+- AC 1 also covers the arc and height paths.
+- All 16 review items go in 7b. Item 12 was tried and reverted.
+- The two pre-existing failures go to 7d (before 7c) and 7c (human, 2026-11-28).
+
+**Questions for the human**
+- The go thresholds for trial 2 (AC 7) are still open.
+
+**Known issues / context for the next session**
+- **Start here:** run the reviewer on 7b, then `/checkpoint`, then `/start-slice 7d`.
+- The Tester couldn't build a sweep that made the old code mix two attempts, or one where an unused frame serves as a chain link. So the rules are asserted wherever they apply, but the old bug was never caught. `test_singular_homography_does_not_stop_the_scan` passes on the old code too.
+- Flat walls give 2–6 base-edge "faces" (7c item 7).
+- The app's `VolumeScanCamera.tsx:83` still says "take one slow step sideways". Reword it with the app's next change, since users move any way they like (the decision "depth from any sideways movement").
+- For `decisions.md` when #38 is done: the cm-threshold exception, and the two readouts until #36.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-27 · Slices 5–7: Chained line-up, focal length, faces from base edges
 

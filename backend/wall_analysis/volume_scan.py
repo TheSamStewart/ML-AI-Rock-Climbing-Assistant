@@ -113,11 +113,40 @@ COARSE_RANSAC_PX = 8.0
 CHAIN_RANSAC_PX = 8.0
 CHAIN_PLANES = 3
 CHAIN_REACH = 2
+#How far past the photo's edges a neighbour's matches still count, as a
+#fraction of the photo's size (slice 7d: matches beyond the photo).
+BEYOND_PHOTO_FRAC = 1.0
+#A match beyond the photo joins the fit only within this of the fit made
+#inside the photo (first pass; then the fine RANSAC tolerance).
+BEYOND_GUIDE_PX = 8.0
+#...and only for a frame whose inliers inside the photo lie in a strip: std
+#across it under this fraction of the photo's shorter side (a uniform strip
+#about 3.5x as wide). The 36 deg arc frame: a 33 px strip on a 1200 px photo.
+NARROW_OVERLAP_FRAC = 0.05
 MIN_PHOTO_INLIERS = 8
 MIN_WALL_NCC = 0.08
 MIN_NCC_PEAK = 0.06
 NCC_NUDGE_PX = 12.0
 MIN_NCC_PIXELS = 2000
+#Joint pose (slice 7d, `_joint_pose`): one wall plane, a rigid pose per frame.
+JOINT_PRIOR_DEG = 2.0            # how far the plane may tilt from the bolt grid's, softly
+JOINT_HUBER_PX = 1.5
+JOINT_ROUNDS = 3                 # fit, re-select inliers (WALL_RANSAC_PX), repeat
+JOINT_ITERS = 12
+JOINT_PASSES = 3                 # refits after dropping frames that fail the guard
+#The guard: gross errors only. On trial 1 the rigid and 8-DoF poses of good
+#frames differed by up to 21 cm (10%) and 7.6 deg.
+JOINT_MAX_TURN_DIFF_DEG = 10.0
+JOINT_MAX_BASELINE_DIFF_CM = 25.0
+JOINT_MAX_BASELINE_DIFF_FRAC = 0.25
+#Above this, the bolt grid and the burst photos disagree about the wall
+#(`wall_plane_disagrees`). On trial 1 the fit moved the plane 0.9-5.0 deg on
+#six scans and 18.9 on 113654, whose bolt-grid focal check was 2x off.
+WALL_PLANE_DISAGREE_DEG = 8.0
+#Not "too few wall inliers": the entry still shows the line-up's own
+#wall_inliers and wall_ncc, which passed.
+FEW_PLANE_INLIERS_REASON = "pose check: too few inliers on the shared wall plane"
+PLANE_MISFIT_REASON = "pose check: the pose doesn't fit the shared wall plane"
 #High-pass for the wall check (sigma, px at FEATURE_SCALE): lighting changes
 #between views, texture doesn't.
 NCC_HIGHPASS_SIGMA = 6.0
@@ -148,6 +177,7 @@ MIN_EDGE_BAND_POINTS = 10
 BASE_EDGE_LOW_PERCENTILE = 25
 BASE_EDGE_MAX_H_CM = 8.0
 DUPLICATE_FACE_DEG = 8.0      # a dense-fit face this close to a base-edge face is the same face
+OUTSIDE_PROBE_PX = 6.0        # full-res px either side of an outline edge, to tell its outside from the mask
 
 #No blur gate: tried in slice 5 (sharpness below a share of the burst's
 #median), but trial 1's blurred and sharp frames overlap too much for any
@@ -287,6 +317,160 @@ def _pose_from_h(Kp, Kf, R, t, H):
     return {"R": Rf, "t": tf, "baseline_cm": baseline, "turn_deg": turn}
 
 
+def _rot(v) -> np.ndarray:
+    return cv2.Rodrigues(np.asarray(v, np.float64).reshape(3, 1))[0]
+
+
+def _joint_pose(Kp, R, t, Kfs, f8, corrs):
+    """Slice 7d: one wall plane for the whole scan and a rigid pose for every
+    lined-up frame, fitted together to the line-up's wall inliers.
+
+    A frame's own 8-DoF homography also fits the wall's tilt, so a frame
+    that sees only a small patch of wall (the oblique end of an arc) can
+    slide into a wrong pose that still warps the wall well. Sharing the plane
+    stops that. The plane starts at the bolt grid's and may tilt (with a
+    JOINT_PRIOR_DEG prior): on trial 1 the frames moved it 1-5 degrees.
+
+    `f8` maps frame index -> that frame's pose decomposed from its 8-DoF
+    homography (the start); `corrs` holds each frame's inliers (photo px,
+    frame px). Returns a dict. `rejected` {k: reason} always holds: a frame
+    the guard rejected stays rejected even when no fit comes out. With a fit:
+    the photo's new R, t (the wall still z = 0), `poses` {k: (R, t) in wall
+    coordinates}, `plane_moved_deg`. Without one (nothing left to fit, the
+    guard still failing after JOINT_PASSES, or a non-finite fit), `poses` is
+    None and the frames not rejected keep their own 8-DoF poses."""
+    side = np.sign(float((R.T @ t)[2])) or 1.0
+    off = abs(float((R.T @ t)[2]))
+    n0 = R @ np.array([0.0, 0.0, 1.0]) * side
+    a = np.array([1.0, 0, 0]) if abs(n0[0]) < 0.9 else np.array([0, 1.0, 0])
+    e1 = np.cross(n0, a)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(n0, e1)
+    Kp_inv = np.linalg.inv(Kp)
+    prior = np.radians(JOINT_PRIOR_DEG)
+
+    def normal(w):
+        return _rot(w[0] * e1 + w[1] * e2) @ n0
+
+    rejected = {}
+    no_fit = {"rejected": rejected, "poses": None}
+    ks = [k for k in sorted(f8) if corrs[k] is not None and len(corrs[k][0]) >= MIN_WALL_INLIERS]
+    for k in sorted(f8):
+        if k not in ks:
+            rejected[k] = FEW_PLANE_INLIERS_REASON
+    for _ in range(JOINT_PASSES):
+        if not ks:
+            return no_fit
+        rays = {k: Kp_inv @ np.column_stack([corrs[k][0], np.ones(len(corrs[k][0]))]).T for k in ks}
+        obs = {k: corrs[k][1] for k in ks}
+        sel = {k: np.ones(len(obs[k]), bool) for k in ks}
+        w = np.zeros(2)
+        q = {}
+        for k in ks:
+            Rrel = f8[k]["R"] @ R.T
+            q[k] = np.concatenate([cv2.Rodrigues(Rrel)[0].ravel(), f8[k]["t"] - Rrel @ t])
+
+        def res(k, wk, qk, mask=None):
+            r = rays[k] if mask is None else rays[k][:, mask]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                X = r * (off / (normal(wk) @ r))
+                P = Kfs[k] @ (_rot(qk[:3]) @ X + qk[3:, None])
+                uv = (P[:2] / P[2]).T
+            o = obs[k] if mask is None else obs[k][mask]
+            return np.nan_to_num(uv - o, nan=1e6, posinf=1e6, neginf=-1e6).ravel()
+
+        def cost(wk, qs):
+            c = float(wk @ wk) / prior ** 2
+            for k in ks:
+                e = res(k, wk, qs[k], sel[k])
+                c += float(np.sum(np.where(np.abs(e) <= JOINT_HUBER_PX, e * e,
+                                           2 * JOINT_HUBER_PX * np.abs(e) - JOINT_HUBER_PX ** 2)))
+            return c
+
+        lam, h = 1e-3, 1e-6
+        for rnd in range(JOINT_ROUNDS):
+            for _it in range(JOINT_ITERS):
+                #Gauss-Newton on the Huber-weighted residuals: the plane's 2
+                #parameters touch every frame, a frame's 6 only its own.
+                P = 2 + 6 * len(ks)
+                Hm, g = np.zeros((P, P)), np.zeros(P)
+                Hm[:2, :2] += np.eye(2) / prior ** 2
+                g[:2] += w / prior ** 2
+                for i, k in enumerate(ks):
+                    e = res(k, w, q[k], sel[k])
+                    wt = np.where(np.abs(e) <= JOINT_HUBER_PX, 1.0, JOINT_HUBER_PX / np.maximum(np.abs(e), 1e-9))
+                    J = np.zeros((len(e), 8))
+                    for j in range(2):
+                        d = np.zeros(2)
+                        d[j] = h
+                        J[:, j] = (res(k, w + d, q[k], sel[k]) - res(k, w - d, q[k], sel[k])) / (2 * h)
+                    for j in range(6):
+                        d = np.zeros(6)
+                        d[j] = h
+                        J[:, 2 + j] = (res(k, w, q[k] + d, sel[k]) - res(k, w, q[k] - d, sel[k])) / (2 * h)
+                    #IRLS: the Huber cost's normal equations are J'WJ and J'We,
+                    #so J and e each carry sqrt(W).
+                    sw = np.sqrt(wt)
+                    Jw = J * sw[:, None]
+                    idx = np.r_[0:2, 2 + 6 * i: 8 + 6 * i]
+                    Hm[np.ix_(idx, idx)] += Jw.T @ Jw
+                    g[idx] += Jw.T @ (e * sw)
+                try:
+                    step = np.linalg.solve(Hm + lam * np.diag(np.diag(Hm) + 1e-12), -g)
+                except np.linalg.LinAlgError:
+                    break
+                w1 = w + step[:2]
+                q1 = {k: q[k] + step[2 + 6 * i: 8 + 6 * i] for i, k in enumerate(ks)}
+                if cost(w1, q1) < cost(w, q):
+                    w, q, lam = w1, q1, max(lam * 0.3, 1e-9)
+                else:
+                    lam *= 10
+                if float(np.abs(step).max()) < 1e-8:
+                    break
+            for k in ks:
+                sel[k] = np.linalg.norm(res(k, w, q[k]).reshape(-1, 2), axis=1) <= WALL_RANSAC_PX
+        #Guard against gross errors: a frame whose inliers don't fit the shared
+        #plane, or whose rigid pose is far from its own homography's.
+        bad = []
+        for k in ks:
+            #Compare the poses themselves, not the sizes of their turns and
+            #baselines: a pose rolled 20 deg off its homography's can have a
+            #turn of about the same size.
+            Rrel, trel = _rot(q[k][:3]), q[k][3:]
+            R8 = f8[k]["R"] @ R.T
+            t8 = f8[k]["t"] - R8 @ t
+            dR = Rrel.T @ R8
+            turn_diff = float(np.degrees(np.arccos(np.clip((np.trace(dR) - 1) / 2, -1.0, 1.0))))
+            centre_diff = float(np.linalg.norm(Rrel.T @ trel - R8.T @ t8))
+            if sel[k].sum() < MIN_WALL_INLIERS:
+                bad.append((k, FEW_PLANE_INLIERS_REASON))
+            elif (turn_diff > JOINT_MAX_TURN_DIFF_DEG
+                  or centre_diff > max(JOINT_MAX_BASELINE_DIFF_CM,
+                                       JOINT_MAX_BASELINE_DIFF_FRAC * f8[k]["baseline_cm"])):
+                bad.append((k, PLANE_MISFIT_REASON))
+        if not bad:
+            break
+        for k, why in bad:
+            rejected[k] = why
+            ks.remove(k)
+    else:
+        return no_fit
+    if not np.all(np.isfinite(w)) or not all(np.all(np.isfinite(q[k])) for k in ks):
+        return no_fit
+    n = normal(w)
+    ax = np.cross(n0, n)
+    sa = float(np.linalg.norm(ax))
+    Q = np.eye(3) if sa < 1e-12 else _rot(ax / sa * np.arctan2(sa, float(n0 @ n)))
+    Rp, tp = Q @ R, Q @ t  # same distance to the wall, the wall turned onto the new plane
+    poses = {}
+    for k in ks:
+        Rrel, trel = _rot(q[k][:3]), q[k][3:]
+        poses[k] = (Rrel @ Rp, Rrel @ tp + trel)
+    return {"R": Rp, "t": tp, "poses": poses, "rejected": rejected,
+            "plane_moved_deg": float(np.degrees(np.arctan2(sa, float(n0 @ n))))}
+
+
+
 def _wall_mask(size, lattice, panel, excluded) -> np.ndarray:
     """Photo pixels on the volume's panel (most of the 6 nearest bolts are on
     it), outside `excluded`. Decided on a MASK_STEP_PX grid."""
@@ -382,7 +566,7 @@ def _refine(ctx, k, Hpred, Hs, gate, tol):
     the frame warped into the photo's view by Hpred, and (b) posed neighbours'
     wall features against frame k, all in photo coordinates. Returns (H, counts)."""
     size, (xk, dk) = ctx["size"], ctx["feats"][k]
-    A, B, from_photo = [], [], []
+    A, B, from_photo, out = [], [], [], []
     rect, valid = _rectify(ctx["grays"][k], Hpred, size)
     kp, des = cv2.SIFT_create(nfeatures=20000).detectAndCompute(rect, valid)
     if des is not None and len(kp):
@@ -392,31 +576,79 @@ def _refine(ctx, k, Hpred, Hs, gate, tol):
             A.append(ctx["xy_w"][M[:, 0]])
             B.append(_to(Hpred, xr[M[:, 1]]))
             from_photo.append(np.ones(len(M), bool))
+            out.append(np.zeros(len(M), bool))
     w, h = size
     for j in range(max(0, k - CHAIN_REACH), min(len(Hs), k + CHAIN_REACH + 1)):
         if j == k or Hs[j] is None:
             continue
         xj, dj = ctx["feats"][j]
-        back = _to(np.linalg.inv(Hs[j]), xj)  # frame j's features in photo px
-        ij = np.round(back).astype(int)
-        inside = (ij[:, 0] >= 0) & (ij[:, 1] >= 0) & (ij[:, 0] < w) & (ij[:, 1] < h)
+        try:
+            back = _to(np.linalg.inv(Hs[j]), xj)  # frame j's features in photo px
+        except np.linalg.LinAlgError:
+            continue  # a degenerate neighbour can't lend matches
+        finite = np.isfinite(back).all(axis=1)
+        ij = np.zeros((len(back), 2), int)
+        ij[finite] = np.clip(np.round(back[finite]), -1e6, 1e6).astype(int)
+        inside = finite & (ij[:, 0] >= 0) & (ij[:, 1] >= 0) & (ij[:, 0] < w) & (ij[:, 1] < h)
         on_wall = np.zeros(len(xj), bool)
         on_wall[inside] = ctx["wall_mask"][ij[inside, 1], ij[inside, 0]]
-        if not on_wall.any():
+        #Slice 7d: beyond the photo's edges there's no wall mask, but the wall
+        #plane carries on, so a neighbour's matches there still pin down an
+        #oblique frame that shares only a strip with the photo. They only
+        #refine the fit made inside the photo (below): unchecked, they can
+        #outvote it, e.g. with the next panel at a panel join.
+        mx, my = BEYOND_PHOTO_FRAC * w, BEYOND_PHOTO_FRAC * h
+        beyond = (finite & ~inside & (back[:, 0] >= -mx) & (back[:, 1] >= -my)
+                  & (back[:, 0] < w + mx) & (back[:, 1] < h + my))
+        use = on_wall | beyond
+        if not use.any():
             continue
-        M = _gated(_to(Hpred, back[on_wall]), dj[on_wall], xk, dk, gate)
+        M = _gated(_to(Hpred, back[use]), dj[use], xk, dk, gate)
         if len(M):
-            A.append(back[on_wall][M[:, 0]])
+            A.append(back[use][M[:, 0]])
             B.append(xk[M[:, 1]])
             from_photo.append(np.zeros(len(M), bool))
-    if not A or sum(len(a) for a in A) < MIN_WALL_INLIERS:
+            out.append(beyond[use][M[:, 0]])
+    if not A:
         return None, {"inliers": 0, "photo_inliers": 0}
-    A, B, from_photo = np.vstack(A), np.vstack(B), np.concatenate(from_photo)
-    H, inl = cv2.findHomography(A, B, cv2.RANSAC, tol)
+    A, B = np.vstack(A), np.vstack(B)
+    from_photo, out = np.concatenate(from_photo), np.concatenate(out)
+    if (~out).sum() < MIN_WALL_INLIERS:
+        return None, {"inliers": 0, "photo_inliers": 0}
+    H, inl = cv2.findHomography(A[~out], B[~out], cv2.RANSAC, tol)
     if H is None or inl is None:
         return None, {"inliers": 0, "photo_inliers": 0}
-    inl = inl.ravel().astype(bool)
-    return H, {"inliers": int(inl.sum()), "photo_inliers": int((inl & from_photo).sum())}
+    ransac_inl = inl.ravel().astype(bool)
+    inl = np.zeros(len(A), bool)
+    inl[~out] = ransac_inl
+    if out.any() and _narrow(A[inl], min(w, h)):
+        #Guided: take the matches beyond the photo that agree with the fit
+        #inside it, refit on both, repeat with the tighter tolerance. Only
+        #for a frame whose overlap with the photo is a narrow strip, which
+        #lets its homography slide; elsewhere the fit stays inside the photo,
+        #where one homography fits best (lens distortion grows towards the
+        #edges, and on trial 1 borderline frames lost photo inliers).
+        for guide in (max(BEYOND_GUIDE_PX, tol), tol):
+            r = np.linalg.norm(_to(H, A) - B, axis=1)
+            sel = (inl & ~out) | (out & (r <= guide))
+            if sel.sum() < 4:
+                break
+            H1, _ = cv2.findHomography(A[sel], B[sel], 0)
+            if H1 is None:
+                break
+            H = H1
+        inl = np.linalg.norm(_to(H, A) - B, axis=1) <= tol
+    return H, {"inliers": int(inl.sum()), "photo_inliers": int((inl & from_photo).sum()), "_corr": (A[inl], B[inl])}
+
+
+def _narrow(pts, photo_min_side) -> bool:
+    """True when photo points lie in a strip: their spread across its
+    narrowest direction (std) is under NARROW_OVERLAP_FRAC of the photo's
+    shorter side. Such a frame's homography is poorly pinned down."""
+    if len(pts) < 3:
+        return True
+    s = np.linalg.svd(pts - pts.mean(axis=0), compute_uv=False)
+    return float(s[-1] / np.sqrt(len(pts))) < NARROW_OVERLAP_FRAC * photo_min_side
 
 
 def _try_frame(ctx, k, Hpred, Hs):
@@ -438,36 +670,59 @@ def _try_frame(ctx, k, Hpred, Hs):
         #Not trusted for the sweep, but close enough to chain the next frame
         #from: that frame is checked against the photo on its own.
         return None, {**info, "reason": "pose check: the wall doesn't agree with the photo", "_link": H2}
-    return H2, info
+    return H2, {**info, "_corr": c2["_corr"]}
+
+
+#How far an attempt got through the pose check, so an unused frame reports
+#its best attempt (spec, slice 7b: one attempt per entry, never a mix).
+_STAGE = {"too few wall matches": 0, "too few wall inliers": 1,
+          "pose check: too few matches with the photo": 2,
+          "pose check: the wall doesn't agree with the photo": 3}
 
 
 def _line_up(ctx):
     """Photo -> frame wall homographies (None where a frame can't be lined up)
     and per-frame line-up info. Anchors first, then chains outwards. A frame
-    that failed only the wall check still serves as a link in a chain."""
+    that failed only the wall check still serves as a link in a chain.
+    Each frame's info describes one attempt: the one that lined it up; else
+    the one whose pose became its chain link; else the one that got furthest.
+    Also returns each lined-up frame's wall inliers (photo px, frame px), for
+    the joint pose fit."""
     n = len(ctx["grays"])
-    Hs, links, info = [None] * n, [None] * n, [{} for _ in range(n)]
+    Hs, links, corrs = [None] * n, [None] * n, [None] * n
+    matches = [0] * n
+    attempt = [{"reason": "too few wall matches", "linked_from": None} for _ in range(n)]
+    locked = [False] * n           # the recorded attempt is final (used, or it gave the link)
+
+    def better(new, old):
+        a, b = _STAGE.get(new.get("reason"), 0), _STAGE.get(old.get("reason"), 0)
+        return a > b or (a == b and new.get("wall_inliers", 0) > old.get("wall_inliers", 0))
 
     def settle(k, Hk, more, linked_from):
         link = more.pop("_link", None)
-        info[k].update(more)
+        corr = more.pop("_corr", None)
+        rec = {**more, "linked_from": linked_from}
         if Hk is not None:
             Hs[k] = links[k] = Hk
-            info[k]["linked_from"] = linked_from
-            info[k].pop("reason", None)
+            corrs[k] = corr
+            rec.pop("reason", None)
+            attempt[k], locked[k] = rec, True
         elif link is not None and links[k] is None:
             links[k] = link
+            attempt[k], locked[k] = rec, True
+        elif not locked[k] and better(rec, attempt[k]):
+            attempt[k] = rec
 
     for k in range(n):
         xk, dk = ctx["feats"][k]
         M = _match(ctx["des_w"], dk)
-        info[k] = {"wall_matches": int(len(M)), "reason": "too few wall matches"}
+        matches[k] = int(len(M))
         if len(M) < ANCHOR_MIN_INLIERS:
             continue
         H, inl = cv2.findHomography(ctx["xy_w"][M[:, 0]], xk[M[:, 1]], cv2.RANSAC, WALL_RANSAC_PX)
-        info[k]["wall_inliers"] = 0 if inl is None else int(inl.sum())
-        if H is None or info[k]["wall_inliers"] < ANCHOR_MIN_INLIERS:
-            info[k]["reason"] = "too few wall inliers"
+        anchor_inliers = 0 if inl is None else int(inl.sum())
+        if H is None or anchor_inliers < ANCHOR_MIN_INLIERS:
+            settle(k, None, {"reason": "too few wall inliers", "wall_inliers": anchor_inliers}, None)
             continue
         settle(k, *_try_frame(ctx, k, H, Hs), None)
     tried = set()
@@ -503,7 +758,8 @@ def _line_up(ctx):
                     a, b = a[keep], b[keep]
                 if Hs[k] is not None:
                     break
-    return Hs, info
+    info = [{"wall_matches": matches[k], **attempt[k]} for k in range(n)]
+    return Hs, corrs, info
 
 
 def _segment_distance(px: np.ndarray, p: np.ndarray, q: np.ndarray) -> np.ndarray:
@@ -549,8 +805,15 @@ def _base_edge_faces(mask, X, hh, px, backproject, side) -> list[dict]:
         u = (b - a) / length
         m = np.cross(u, z_hat)
         m /= np.linalg.norm(m)
-        if (centre - a) @ m > 0:
-            m = -m  # m points out of the volume
+        #m points out of the volume: towards the side of the edge the mask
+        #doesn't cover (right for concave outlines too); the centroid if unclear.
+        out_side = _outside_sign(mask, p, q)
+        if out_side is not None:
+            o = backproject(((p + q) / 2 + out_side)[None], np.zeros(1))[0]
+            if (o - (a + b) / 2) @ m < 0:
+                m = -m
+        elif (centre - a) @ m > 0:
+            m = -m
         inset = -((X - a) @ m)
         region = np.nonzero(nearest == i)[0]
         idx = region[raised[region] & (inset[region] > MIN_INSET_CM)]
@@ -567,8 +830,33 @@ def _base_edge_faces(mask, X, hh, px, backproject, side) -> list[dict]:
         n /= np.linalg.norm(n)
         if n @ m < 0:
             n = -n
+        #Only the support is taken from the dense fit, not the region or the
+        #points on this plane: taking more (tried in slice 7b) dropped the
+        #synthetic wedge's accurate dense-fit face and broke AC 1.
         out.append({"n": n, "support": idx[sup], "region": region, "base_px": np.array([p, q]), "alpha": alpha})
     return out
+
+
+def _outside_sign(mask, p, q, step=OUTSIDE_PROBE_PX):
+    """The photo-pixel offset from edge pq's middle to just outside the mask,
+    or None when both or neither side is masked (e.g. the edge runs along the
+    image border)."""
+    d = q - p
+    norm = float(np.hypot(*d))
+    if norm < 1e-9:
+        return None
+    perp = np.array([-d[1], d[0]]) / norm * step
+    mid = (p + q) / 2
+    h, w = mask.shape
+
+    def covered(pt):
+        x, y = int(round(pt[0])), int(round(pt[1]))
+        return 0 <= x < w and 0 <= y < h and bool(mask[y, x])
+
+    a, b = covered(mid + perp), covered(mid - perp)
+    if a == b:
+        return None
+    return -perp if a else perp
 
 
 def _box(x):
@@ -687,16 +975,44 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
            "wall_small": cv2.resize(wall_mask.astype(np.uint8), small_size, interpolation=cv2.INTER_NEAREST).astype(bool),
            "photo_hp": _highpass(cv2.resize(gray, small_size, interpolation=cv2.INTER_AREA)),
            "grays": grays, "feats": [_features(g) for g in grays]}
-    Hs, lineup = _line_up(ctx)
+    Hs, corrs, lineup = _line_up(ctx)
 
     sharp = [_sharpness(g) for g in grays]
+    Kfs = [volume.camera_matrix(f.size, _focal_px(f.size, focal_35mm)) for f in frames]
+    f8 = {}
+    for k in range(len(frames)):
+        if Hs[k] is not None:
+            fp = _pose_from_h(Kp, Kfs[k], R, t, Hs[k])
+            if np.isfinite(fp["baseline_cm"]) and np.isfinite(fp["turn_deg"]) and np.all(np.isfinite(fp["t"])):
+                f8[k] = fp
+    #One wall plane and a rigid pose per frame, fitted together (slice 7d).
+    #Without a fit (too little to go on), each frame keeps its own pose.
+    joint = _joint_pose(Kp, R, t, Kfs, f8, corrs) if f8 else {"rejected": {}, "poses": None}
+    plane_moved = None
+    if joint["poses"] is not None:
+        R, t = joint["R"], joint["t"]
+        plane_moved = round(joint["plane_moved_deg"], 1)
     posed, diagnostics = [], []
     for k, frame in enumerate(frames):
         info = {"frame": k, "source_frame": source[k], "sharpness": round(sharp[k], 1), **lineup[k]}
         if Hs[k] is not None:
-            Kf = volume.camera_matrix(frame.size, _focal_px(frame.size, focal_35mm))
-            fp = _pose_from_h(Kp, Kf, R, t, Hs[k])
-            if not (np.isfinite(fp["baseline_cm"]) and np.isfinite(fp["turn_deg"])):
+            Kf = Kfs[k]
+            fp = None
+            if k not in f8:
+                info["reason"] = "bad pose"
+            elif k in joint["rejected"]:
+                info["reason"] = joint["rejected"][k]
+                info.update(baseline_cm=round(f8[k]["baseline_cm"], 1), turn_deg=round(f8[k]["turn_deg"], 1))
+            elif joint["poses"] is None:
+                fp = f8[k]
+            else:
+                Rf, tf = joint["poses"][k]
+                Rrel = Rf @ R.T
+                fp = {"R": Rf, "t": tf, "baseline_cm": float(np.linalg.norm(-R.T @ t + Rf.T @ tf)),
+                      "turn_deg": float(np.degrees(np.arccos(np.clip((np.trace(Rrel) - 1) / 2, -1.0, 1.0))))}
+            if fp is None:
+                pass
+            elif not (np.isfinite(fp["baseline_cm"]) and np.isfinite(fp["turn_deg"])):
                 info["reason"] = "bad pose"
             else:
                 info.update(baseline_cm=round(fp["baseline_cm"], 1), turn_deg=round(fp["turn_deg"], 1))
@@ -709,13 +1025,18 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                     info["used"] = True
         info.setdefault("used", False)
         diagnostics.append(info)
+    #An unused frame whose pose another frame's recorded attempt was chained from.
+    sources = {d["linked_from"] for d in diagnostics if d.get("linked_from") is not None}
+    for d in diagnostics:
+        if not d["used"] and d["frame"] in sources:
+            d["served_as_link"] = True
     checks = [_focal_check(Hs[d["frame"]] @ pose["H"], frames[d["frame"]].size) for d in diagnostics
               if d["used"] and d.get("turn_deg", 0) >= FOCAL_CHECK_MIN_TURN_DEG]
     checks = [c for c in checks if c is not None]
     focal_check = round(float(np.median(checks))) if len(checks) >= 2 else None
     if len(posed) < MIN_FRAMES:
         raise ScanError("Couldn't line up enough burst photos with the wall. "
-                        "Keep the volume and the wall around it in frame, and step sideways slowly.",
+                        "Keep the volume and the wall around it in frame while you move the phone.",
                         diagnostics)
 
     #Sweep on a crop around the volume.
@@ -756,7 +1077,11 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
 
     px_full = np.column_stack([gx + x0, gy + y0]) / SWEEP_SCALE
     taken = np.zeros(len(X), bool)
-    for bf in _base_edge_faces(mask, X, hh, px_full, backproject, side):
+    base_faces = _base_edge_faces(mask, X, hh, px_full, backproject, side)
+    if len(base_faces) > MAX_FACES:  # MAX_FACES counts every face: keep the best supported, in outline order
+        keep = sorted(sorted(range(len(base_faces)), key=lambda i: -len(base_faces[i]["support"]))[:MAX_FACES])
+        base_faces = [base_faces[i] for i in keep]
+    for bf in base_faces:
         #No "turned away from the camera" test: its points were matched in the
         #photo, so it is seen, and a few degrees of tilt error put a steep
         #underside's plane behind the camera (trial 1's pyramid bottom).
@@ -826,6 +1151,10 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
         "focal_px": round(float(Kp[0, 0])),
         "focal_check_px": focal_check,
         "photo_axis_ratio": round(pose["axis_ratio"], 3),
+        "wall_plane_moved_deg": plane_moved,
+        #None with no joint fit: the burst photos never checked the wall, so
+        #it's unconfirmed, not agreed (human, 2026-11-30).
+        "wall_plane_disagrees": None if plane_moved is None else plane_moved > WALL_PLANE_DISAGREE_DEG,
         "frame_diagnostics": diagnostics,
         "seconds": round(time.perf_counter() - started, 1),
     }

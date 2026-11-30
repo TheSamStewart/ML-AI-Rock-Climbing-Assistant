@@ -204,16 +204,57 @@ def overlay(photo: Image.Image, polygon, truth_faces, result, path: Path, title:
 
 
 def run_one(folder: Path, truth: dict, args, out_dir: Path) -> dict:
+    """One scan's replay entry. Never raises: a scan that can't be read or
+    scored gets `error` set, so the other scans still run (spec, slice 7b)."""
+    started = time.perf_counter()
+    if not isinstance(truth, dict):  # e.g. a null entry in truth.json
+        truth = {}
+    out = {"scan_id": folder.name, "image": truth.get("image"), "frames_sent": 0, "needed": 0,
+           "bolt_spacing_cm": getattr(args, "spacing", None), "focal_35mm": None, "wall_features": None,
+           "error": None, "frames_used": 0, "diagnostics": None, "faces": [], "pairs": []}
+    try:
+        return _run_one(folder, truth, args, out_dir, out, started)
+    except Exception as e:  # noqa: BLE001 - one bad scan mustn't stop the replay
+        out["error"] = f"replay error: {type(e).__name__}: {e}"
+        out["seconds"] = round(time.perf_counter() - started, 1)
+        out["lineup_ok"] = _lineup_ok(out)
+        if not out["pairs"]:
+            out["pairs"] = _unpaired(truth)
+        return out
+
+
+def _lineup_ok(out: dict) -> bool:
+    """AC 6 for one scan. A scan with no frames to line up (needed 0) fails."""
+    return out["frames_used"] >= out["needed"] > 0
+
+
+def _unpaired(truth: dict) -> list[dict]:
+    """Rows for the measured faces when the scan couldn't be scored at all:
+    each one not found, so a face that couldn't be paired still counts as
+    missed in AC 7. Built without rasterising, so a malformed polygon can't
+    drop the rows."""
+    rows = []
+    for t in truth.get("faces", []) if isinstance(truth.get("faces"), list) else []:
+        t = t if isinstance(t, dict) else {}
+        a = t.get("angle_deg")
+        a = a if isinstance(a, (int, float)) and not isinstance(a, bool) else None
+        row = {"name": t.get("name", "?"), "truth": a, "app": None, "app_face": None, "err": None,
+               "sign_counts": a is not None and abs(a) >= SIGN_DEAD_BAND_DEG}
+        if row["sign_counts"]:
+            row["sign_ok"] = False
+        rows.append(row)
+    return rows
+
+
+def _run_one(folder: Path, truth: dict, args, out_dir: Path, out: dict, started: float) -> dict:
     record = json.loads((folder / "scan.json").read_text())
     photo, focal = open_upright(folder / "photo.jpg")
     frames = [open_upright(p)[0] for p in sorted(folder.glob("frame_*.jpg"))]
     spacing = (record.get("bolt_spacing_cm") or args.spacing) if args.as_sent else args.spacing
     focal = args.focal_35mm if args.focal_35mm is not None else focal
-    started = time.perf_counter()
     #AC 6 counts the frames the scan actually works on: at most MAX_FRAMES are kept.
-    out = {"scan_id": folder.name, "image": truth.get("image"), "frames_sent": len(frames),
-           "needed": lineup_needed(min(len(frames), volume_scan.MAX_FRAMES)),
-           "bolt_spacing_cm": spacing, "focal_35mm": focal, "wall_features": None}
+    out.update(frames_sent=len(frames), needed=lineup_needed(min(len(frames), volume_scan.MAX_FRAMES)),
+               bolt_spacing_cm=spacing, focal_35mm=focal)
     result = None
     try:
         dets = detections_for(folder, photo, args.refresh_detections)
@@ -224,6 +265,8 @@ def run_one(folder: Path, truth: dict, args, out_dir: Path) -> dict:
                    wall_angle_deg=result["wall_angle_deg"], depth_cm=result["depth_cm"],
                    wall_features=result.get("wall_features"), focal_px=result.get("focal_px"),
                    focal_check_px=result.get("focal_check_px"),
+                   wall_plane_moved_deg=result.get("wall_plane_moved_deg"),
+                   wall_plane_disagrees=result.get("wall_plane_disagrees"),
                    faces=[{k: f[k] for k in ("steepness_deg", "facing", "facing_deg", "n_points")}
                           for f in result["faces"]])
     except volume_scan.ScanError as e:
@@ -232,12 +275,15 @@ def run_one(folder: Path, truth: dict, args, out_dir: Path) -> dict:
     except Exception as e:  # noqa: BLE001 - one bad scan mustn't stop the replay
         out.update(error=f"internal error: {type(e).__name__}: {e}", diagnostics=None, frames_used=0, faces=[])
     out["seconds"] = round(time.perf_counter() - started, 1)
-    out["lineup_ok"] = out["frames_used"] >= out["needed"]
+    out["lineup_ok"] = _lineup_ok(out)
     out["pairs"] = pair_faces(truth.get("faces", []), result["faces"] if result else [],
                               photo.size[1] / photo.size[0])
     if record.get("volume_polygon"):
-        overlay(photo, record["volume_polygon"], truth.get("faces", []), result,
-                out_dir / f"{folder.name}.jpg", f"{folder.name} image {truth.get('image')}")
+        try:
+            overlay(photo, record["volume_polygon"], truth.get("faces", []), result,
+                    out_dir / f"{folder.name}.jpg", f"{folder.name} image {truth.get('image')}")
+        except Exception as e:  # noqa: BLE001 - the numbers stand without the picture
+            out["overlay_error"] = f"{type(e).__name__}: {e}"
     return out
 
 
@@ -254,13 +300,18 @@ def report(o: dict, truth: dict) -> None:
             print(f"    {d.get('source_frame', d['frame']):>2}  {d['wall_matches']:>7}  {str(d.get('wall_inliers', '-')):>7}  "
                   f"{str(d.get('photo_inliers', '-')):>5}  {ncc:>9}  {str(d.get('baseline_cm', '-')):>8}  "
                   f"{str(d.get('turn_deg', '-')):>4}  {src:>5}  {d.get('sharpness', '-'):>5}  "
-                  f"{'yes' if d.get('used') else 'no':>4}  {d.get('reason', '')}")
+                  f"{'yes' if d.get('used') else 'no':>4}  {d.get('reason', '')}"
+                  f"{' (chain link)' if d.get('served_as_link') else ''}")
     if o["error"]:
         print(f"   ERROR: {o['error']}")
         return
     tw = truth.get("wall_angle_deg")
     print(f"   wall {deg(o['wall_angle_deg'])} (measured {deg(tw)}), depth {o['depth_cm']} cm, "
           f"focal {o.get('focal_px')} px (bolt-grid check {o.get('focal_check_px') or '-'} px)")
+    moved, disagrees = o.get("wall_plane_moved_deg"), o.get("wall_plane_disagrees")
+    note = ("  WARNING: the bolt grid and the burst photos disagree about the wall" if disagrees
+            else "  (unchecked: no joint fit)" if disagrees is None else "")
+    print(f"   wall plane moved {'-' if moved is None else f'{moved}°'}{note}")
     for i, f in enumerate(o["faces"]):
         print(f"   app {i + 1}: {f['steepness_deg']:+.1f}° {f['facing']} ({f['facing_deg']}), {f['n_points']} pts")
     for r in o["pairs"]:
@@ -294,7 +345,7 @@ def main() -> None:
         if not (folder / "scan.json").is_file():
             print(f"\n== {folder.name}: no scan.json, skipped")
             continue
-        truth = truth_all["scans"].get(folder.name, {"faces": []})
+        truth = truth_all["scans"].get(folder.name) or {"faces": []}
         o = run_one(folder, truth, args, args.out)
         report(o, truth)
         results.append(o)

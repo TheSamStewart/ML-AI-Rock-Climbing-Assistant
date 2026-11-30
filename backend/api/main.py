@@ -380,7 +380,12 @@ def _save_scan(scan_id: str, photo_bytes: bytes, frame_bytes: list[bytes], recor
         (folder / "photo.jpg").write_bytes(photo_bytes)
         for i, b in enumerate(frame_bytes):
             (folder / f"frame_{i:02d}.jpg").write_bytes(b)
-        (folder / "scan.json").write_text(json.dumps(record, indent=1, default=float))
+        try:
+            text = json.dumps(record, indent=1, default=float)
+        except (TypeError, ValueError):
+            #A result float() can't take (e.g. an array): still save the scan (spec AC 2).
+            text = json.dumps(record, indent=1, default=repr)
+        (folder / "scan.json").write_text(text)
         template = {
             "_help": "Fill by hand: each face's angle with a level along its steepest line, + overhang / - slab; "
                      "'points' = left / right / up / down / at me; 'number' = the face's number in the app's result "
@@ -390,7 +395,7 @@ def _save_scan(scan_id: str, photo_bytes: bytes, frame_bytes: list[bytes], recor
             "notes": "",
         }
         (folder / "volume.json").write_text(json.dumps(template, indent=2))
-    except OSError:
+    except (OSError, TypeError, ValueError):
         logger.exception("volume-scan: could not save scan %s", scan_id)
 
 
@@ -466,7 +471,16 @@ async def dev_volume_scan(
         return fail("The scan failed on the server. It was saved for checking.")
 
     record["result"] = result
+    body = {"scan_id": scan_id, **{k: v for k, v in result.items() if k != "frame_diagnostics"}}
+    try:
+        #Starlette refuses NaN / infinity with a 500; check here so a bad
+        #number is a saved 422 instead (spec AC 2: never a 500).
+        json.dumps(body, allow_nan=False)
+    except (TypeError, ValueError):
+        logger.exception("volume-scan: scan %s gave a result that isn't valid JSON", scan_id)
+        record["error"] = "result not valid JSON"
+        return fail("The scan failed on the server. It was saved for checking.")
     _save_scan(scan_id, photo_bytes, frame_bytes, record)
     logger.info("volume-scan %s: %d faces, %d/%d frames used, %.1f s total", scan_id, len(result["faces"]),
                 result["frames_used"], result["frames_sent"], time.perf_counter() - started)
-    return {"scan_id": scan_id, **{k: v for k, v in result.items() if k != "frame_diagnostics"}}
+    return body

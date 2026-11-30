@@ -66,6 +66,7 @@ What Fable should check:
 - The YOLO model is AGPL-3.0. Check what that means if the app ships.
 - Mobile: the two existing lint errors (`useTestPhoto` hook in a callback, `ModeSlider` refs during render); backend and app types kept in sync by hand (`ClimbStep`, `Scale`).
 - Docs vs code: the spec, `architecture.md` and `decisions.md` still match the code.
+- **The root `README.md`** (human, 2026-11-27): update it to reflect the project's current state, such as what the app does today, the backend package layout after #35 (`api/`, `coaching/`, `wall_analysis/`, `accuracy_checks/`), how to run the backend, app and tests, and the milestone/issue workflow (`docs/docs.md`). Also check that the other READMEs (`mobile/ML-Rock-Climbing-App/`, `backend/models/`, `backend/experiments/two_photo/`, the field-capture folders) are still accurate.
 
 
 ## Slices

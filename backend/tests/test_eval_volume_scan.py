@@ -395,3 +395,435 @@ def test_lineup_needed_is_ceil_three_quarters(n):
     got = evs.lineup_needed(n)
     assert isinstance(got, int) and not isinstance(got, bool), repr(got)
     assert got == -(-3 * n // 4), f"lineup_needed({n}) = {got}"
+
+
+# ---------------------------------------------------------------------------
+# pair_faces, slice 7: base-edge faces pair by a probe point
+# ---------------------------------------------------------------------------
+#
+# A base-edge app face is paired by the point BASE_PROBE_PX raster px inside
+# the middle of its base edge, towards its outline's centre: it pairs with the
+# measured face holding that point, and its share is exactly 1.0 or 0.0. The
+# spec doesn't fix the raster's size, so the measured faces below put the
+# probe well inside one face whatever it is: the "near" face reaches 0.18 of
+# the photo in from the base edge (a raster under ~60 px would be needed to
+# miss it) and starts just past the edge (any probe distance >= 0 lands in it).
+
+def _base_app(steepness, poly, base, method="base_edge"):
+    f = _app(steepness, poly)
+    f["method"] = method
+    if base is not None:
+        f["base"] = [{"x": x, "y": y} for x, y in base]
+    return f
+
+
+TALL = _rect(0.40, 0.60, 0.10, 0.70)        # the app face: 0.2 wide, 0.6 tall
+WIDE = _rect(0.10, 0.70, 0.40, 0.60)        # the app face for a left base edge: 0.6 wide, 0.2 tall
+BASE_SIDES = {
+    # side: (app outline, base edge, near measured face (holds the probe), far measured face, near's share)
+    "bottom": (TALL, [(0.40, 0.70), (0.60, 0.70)], _rect(0.38, 0.62, 0.52, 0.72), _rect(0.38, 0.62, 0.05, 0.52), 0.3),
+    "top": (TALL, [(0.60, 0.10), (0.40, 0.10)], _rect(0.38, 0.62, 0.08, 0.28), _rect(0.38, 0.62, 0.28, 0.75), 0.3),
+    "left": (WIDE, [(0.10, 0.60), (0.10, 0.40)], _rect(0.08, 0.28, 0.38, 0.62), _rect(0.28, 0.75, 0.38, 0.62), 0.3),
+}
+
+
+def test_base_probe_px_constant():
+    assert evs.BASE_PROBE_PX == 10
+
+
+@pytest.mark.parametrize("aspect", ASPECTS)
+@pytest.mark.parametrize("side", list(BASE_SIDES))
+@pytest.mark.parametrize("order", ["near-first", "far-first"])
+def test_base_edge_face_pairs_by_probe_not_by_outline_share(side, aspect, order):
+    # 70% of the app face's outline is on the far face, but its base edge's
+    # probe is in the near face: it pairs with the near face, share exactly 1.0.
+    outline, base, near, far, _ = BASE_SIDES[side]
+    near_t, far_t = _truth("near", -40, near), _truth("far", 30, far)
+    truth = [near_t, far_t] if order == "near-first" else [far_t, near_t]
+    rows = {r["name"]: r for r in _rows(truth, [_base_app(-37, outline, base)], aspect)}
+    assert _paired_angle(rows["near"]) == -37, rows
+    assert float(rows["near"]["share"]) == 1.0, rows["near"]
+    assert rows["far"]["app"] is None, rows["far"]
+
+
+@pytest.mark.parametrize("aspect", ASPECTS)
+@pytest.mark.parametrize("side", list(BASE_SIDES))
+def test_face_without_base_still_pairs_by_outline_share(side, aspect):
+    outline, _, near, far, near_share = BASE_SIDES[side]
+    for app in (_base_app(-37, outline, None, method="surface"), _app(-37, outline)):
+        rows = {r["name"]: r for r in _rows([_truth("near", -40, near), _truth("far", 30, far)], [app], aspect)}
+        assert _paired_angle(rows["far"]) == -37, rows
+        assert abs(_share(rows["far"]) - (1.0 - near_share)) <= 0.02, rows["far"]
+        assert rows["near"]["app"] is None, rows["near"]
+
+
+@pytest.mark.parametrize("aspect", ASPECTS)
+def test_base_edge_face_with_probe_outside_every_measured_face_is_unpaired(aspect):
+    # 75% of the outline lies on the one measured face, which stops 0.15 short
+    # of the base edge: the probe is outside it, so no pair (share 0.0).
+    far = _rect(0.38, 0.62, 0.05, 0.55)
+    rows = _rows([_truth("far", 30, far)], [_base_app(-37, TALL, [(0.40, 0.70), (0.60, 0.70)])], aspect)
+    assert rows[0]["app"] is None, rows[0]
+
+
+@pytest.mark.parametrize("aspect", ASPECTS)
+def test_base_probe_goes_towards_the_outline_centre(aspect):
+    # One measured face just inside the base edge, one just outside it (beyond
+    # the outline): the probe goes inwards.
+    inside, outside = _rect(0.38, 0.62, 0.52, 0.70), _rect(0.38, 0.62, 0.70, 0.90)
+    rows = _rows([_truth("outside", 20, outside), _truth("inside", -40, inside)],
+                 [_base_app(-37, TALL, [(0.40, 0.70), (0.60, 0.70)])], aspect)
+    assert rows[0]["app"] is None, rows[0]
+    assert _paired_angle(rows[1]) == -37, rows[1]
+    assert float(rows[1]["share"]) == 1.0, rows[1]
+
+
+@pytest.mark.parametrize("order", ["base-first", "surface-first"])
+def test_base_edge_share_one_beats_a_surface_face_on_the_same_measured_face(order):
+    # The near face holds the base-edge face's probe (share 1.0) and 90% of a
+    # small surface face. Highest share first: near gets the base-edge face;
+    # the surface face's other 10% is on far, so far stays unpaired.
+    outline, base, near, far, _ = BASE_SIDES["bottom"]
+    b = _base_app(-37, outline, base)
+    s = _base_app(12, _rect(0.45, 0.55, 0.50, 0.70), None, method="surface")
+    app = [b, s] if order == "base-first" else [s, b]
+    rows = {r["name"]: r for r in _rows([_truth("near", -40, near), _truth("far", 30, far)], app)}
+    assert _paired_angle(rows["near"]) == -37, rows
+    assert float(rows["near"]["share"]) == 1.0
+    assert rows["far"]["app"] is None, rows["far"]
+
+
+# ---------------------------------------------------------------------------
+# run_one (slice 7b): never raises
+# ---------------------------------------------------------------------------
+#
+# run_one(folder, truth, args, out_dir) -> dict. The spec doesn't say whether
+# `truth` is truth.json as a whole or the scan's own entry, so the truth dict
+# here is both: the whole file's keys, with the scan's entry keys copied to the
+# top level. `args` has the replay CLI's options (from its --help). YOLO and
+# the scan itself are replaced by fakes: these tests are about reading the
+# saved scan and the truth, not about the scan.
+
+from types import SimpleNamespace  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+from wall_analysis import detection, volume_scan  # noqa: E402
+
+SCAN_NAME = "2026-11-27_000000_7btest00"
+POLY_JSON = [{"x": 0.40, "y": 0.40}, {"x": 0.60, "y": 0.40}, {"x": 0.60, "y": 0.60}, {"x": 0.40, "y": 0.60}]
+TRUTH_POLY = [[0.40, 0.40], [0.60, 0.40], [0.60, 0.60], [0.40, 0.60]]
+FAKE_DETS = [{"id": 0, "class_name": "VOLUME", "confidence": 0.9, "centroid": {"x": 0.5, "y": 0.5},
+              "polygon": POLY_JSON, "size": 0.04}]
+
+
+def _fake_scan_result(n_frames):
+    return {
+        "faces": [{"steepness_deg": -35.0, "facing": "out", "facing_deg": 0.0, "n_points": 50, "method": "surface",
+                   "outline": [{"x": 0.45, "y": 0.45}, {"x": 0.55, "y": 0.45}, {"x": 0.55, "y": 0.55},
+                               {"x": 0.45, "y": 0.55}]}],
+        "depth_cm": 12.0, "wall_angle_deg": 0.0, "frames_used": n_frames, "frames_sent": n_frames,
+        "points": 300, "wall_features": 200, "focal_px": 2884, "focal_check_px": None,
+        "photo_axis_ratio": 1.0, "seconds": 0.1,
+        "frame_diagnostics": [{"frame": i, "source_frame": i, "wall_matches": 100, "sharpness": 500.0,
+                               "used": True, "wall_inliers": 90, "photo_inliers": 90, "wall_ncc": 0.9,
+                               "wall_ncc_peak": 0.5, "linked_from": None, "baseline_cm": 10.0 * (i + 1),
+                               "turn_deg": 0.0} for i in range(n_frames)],
+    }
+
+
+def _write_jpeg(path, size=(320, 240), color=(150, 140, 130)):
+    Image.new("RGB", size, color).save(path, format="JPEG")
+
+
+def _make_scan(root, n_frames=3, name=SCAN_NAME):
+    folder = root / name
+    folder.mkdir(parents=True)
+    _write_jpeg(folder / "photo.jpg")
+    for i in range(n_frames):
+        _write_jpeg(folder / f"frame_{i:02d}.jpg", color=(150 + i, 140, 130))
+    scan = {"scan_id": name, "frames_received": n_frames, "gravity": [0.0, -9.8, 0.0], "bolt_spacing_cm": 20.0,
+            "volume_polygon": POLY_JSON, "focal_35mm": None, "result": _fake_scan_result(n_frames)}
+    (folder / "scan.json").write_text(json.dumps(scan))
+    return folder
+
+
+def _truth_for(faces=None, name=SCAN_NAME):
+    if faces is None:
+        faces = [{"name": "front", "angle_deg": -40, "points": "up", "polygon": TRUTH_POLY}]
+    entry = {"image": 1, "volume": "7b test volume", "wall_angle_deg": None, "faces": faces}
+    return {"bolt_spacing_cm": 25.0, "scans": {name: entry}, **entry}
+
+
+@pytest.fixture
+def replay(tmp_path, monkeypatch):
+    """Fakes for YOLO and the scan; returns a function running run_one on a folder."""
+    calls = {"scan": 0}
+
+    def fake_detect(*a, **k):
+        return [dict(d) for d in FAKE_DETS]
+
+    def fake_scan(*a, **k):
+        calls["scan"] += 1
+        frames = k.get("frames", a[1] if len(a) > 1 else [])
+        return _fake_scan_result(len(frames))
+
+    monkeypatch.setattr(detection, "run_detection", fake_detect)
+    for name in ("run_detection",):
+        if hasattr(evs, name):
+            monkeypatch.setattr(evs, name, fake_detect)
+    monkeypatch.setattr(volume_scan, "scan_volume", fake_scan)
+    if hasattr(evs, "scan_volume"):
+        monkeypatch.setattr(evs, "scan_volume", fake_scan)
+
+    out_dir = tmp_path / "replay_out"
+    out_dir.mkdir()
+
+    def run(folder, truth=None):
+        truth = _truth_for() if truth is None else truth
+        truth_path = tmp_path / "truth.json"
+        truth_path.write_text(json.dumps(truth))
+        args = SimpleNamespace(scans=[str(folder)], truth=str(truth_path), spacing=None, as_sent=False,
+                               focal_35mm=None, refresh_detections=False, out=str(out_dir), json=None)
+        entry = evs.run_one(folder, truth, args, out_dir)  # must not raise
+        assert isinstance(entry, dict), f"run_one returned {type(entry).__name__}: {entry!r}"
+        return entry
+
+    def direct(folder, truth):
+        """run_one with `truth` passed as is (None included)."""
+        truth_path = tmp_path / "truth.json"
+        truth_path.write_text(json.dumps(truth))
+        args = SimpleNamespace(scans=[str(folder)], truth=str(truth_path), spacing=None, as_sent=False,
+                               focal_35mm=None, refresh_detections=False, out=str(out_dir), json=None)
+        entry = evs.run_one(folder, truth, args, out_dir)  # must not raise
+        assert isinstance(entry, dict), f"run_one returned {type(entry).__name__}: {entry!r}"
+        return entry
+
+    run.calls = calls
+    run.root = tmp_path / "scans"
+    run.direct = direct
+    return run
+
+
+def _assert_error_entry(entry):
+    assert entry.get("error"), f"no error in the entry: {entry}"
+
+
+def test_run_one_valid_scan_has_no_error(replay):
+    # The control: the same fakes and folder layout with nothing broken.
+    entry = replay(_make_scan(replay.root))
+    assert not entry.get("error"), entry
+    assert replay.calls["scan"] == 1
+
+
+def test_run_one_corrupt_photo(replay):
+    folder = _make_scan(replay.root)
+    (folder / "photo.jpg").write_bytes(b"not a jpeg at all")
+    _assert_error_entry(replay(folder))
+
+
+def test_run_one_missing_photo(replay):
+    folder = _make_scan(replay.root)
+    (folder / "photo.jpg").unlink()
+    _assert_error_entry(replay(folder))
+
+
+def test_run_one_missing_scan_json(replay):
+    folder = _make_scan(replay.root)
+    (folder / "scan.json").unlink()
+    _assert_error_entry(replay(folder))
+
+
+@pytest.mark.parametrize("text", ["{not json", "", "[1, 2, 3]", '"a string"'], ids=["broken", "empty", "list", "string"])
+def test_run_one_invalid_scan_json(replay, text):
+    folder = _make_scan(replay.root)
+    (folder / "scan.json").write_text(text)
+    _assert_error_entry(replay(folder))
+
+
+def test_run_one_unreadable_frame(replay):
+    folder = _make_scan(replay.root)
+    (folder / "frame_01.jpg").write_bytes(b"\xff\xd8 garbage, not a frame")
+    _assert_error_entry(replay(folder))
+
+
+@pytest.mark.parametrize("polygon", [
+    [[0.5], [0.6], [0.7]],                          # points without y
+    [[0.1, 0.2], [0.3], [0.4, 0.5]],                # ragged
+    [["a", "b"], ["c", "d"], ["e", "f"]],           # not numbers
+    "not a polygon",
+], ids=["no-y", "ragged", "strings", "string"])
+def test_run_one_malformed_truth_polygon(replay, polygon):
+    faces = [{"name": "front", "angle_deg": -40, "points": "up", "polygon": polygon}]
+    _assert_error_entry(replay(_make_scan(replay.root), truth=_truth_for(faces)))
+
+
+@pytest.mark.parametrize("exc", [volume_scan.ScanError("Couldn't line up enough burst photos with the wall."),
+                                 RuntimeError("boom")], ids=["ScanError", "RuntimeError"])
+def test_run_one_scan_failure_is_an_entry(replay, monkeypatch, exc):
+    def failing(*a, **k):
+        raise exc
+    monkeypatch.setattr(volume_scan, "scan_volume", failing)
+    if hasattr(evs, "scan_volume"):
+        monkeypatch.setattr(evs, "scan_volume", failing)
+    _assert_error_entry(replay(_make_scan(replay.root)))
+
+
+REAL_SCAN_VOLUME = volume_scan.scan_volume  # taken before the replay fixture patches it
+
+
+# ---------------------------------------------------------------------------
+# run_one (slice 7d): null truth, malformed truth counted as missed, lineup_ok
+# ---------------------------------------------------------------------------
+#
+# The entry's face rows are read from its `pairs` list (rows as pair_faces
+# gives them: name, app, sign_counts, sign_ok, ...).
+
+MALFORMED_POLYGONS = {
+    "no-y": [[0.5], [0.6], [0.7]],
+    "ragged": [[0.1, 0.2], [0.3], [0.4, 0.5]],
+    "strings": [["a", "b"], ["c", "d"], ["e", "f"]],
+    "string": "not a polygon",
+}
+
+
+def _pairs(entry):
+    assert "pairs" in entry, f"entry has no pairs: keys {sorted(entry)}"
+    rows = entry["pairs"]
+    assert isinstance(rows, list), f"pairs is {rows!r}"
+    return {r["name"]: r for r in rows}
+
+
+def test_run_one_null_truth_gives_an_entry(replay):
+    # truth=None passed straight to run_one: an entry, not an exception.
+    replay.direct(_make_scan(replay.root), None)
+
+
+def test_run_one_null_scan_entry_in_truth_gives_an_entry(replay):
+    # The same as a null entry under truth.json's "scans" (the spec doesn't say
+    # whether `truth` is the whole file or the scan's entry).
+    replay.direct(_make_scan(replay.root), {"bolt_spacing_cm": 25.0, "scans": {SCAN_NAME: None}})
+
+
+@pytest.mark.parametrize("polygon", list(MALFORMED_POLYGONS.values()), ids=list(MALFORMED_POLYGONS))
+def test_run_one_malformed_truth_polygon_counts_the_face_as_missed(replay, polygon):
+    # AC 7: a face >= 10 deg from vertical whose truth polygon is malformed is
+    # still a row, unpaired, counting for the sign, and wrong.
+    faces = [{"name": "front", "angle_deg": -40, "points": "up", "polygon": polygon}]
+    entry = replay(_make_scan(replay.root), truth=_truth_for(faces))
+    _assert_error_entry(entry)
+    rows = _pairs(entry)
+    assert "front" in rows, f"no row for the malformed face: {entry.get('pairs')}"
+    row = rows["front"]
+    assert row["app"] is None, row
+    assert _flag(row, "sign_counts") is True, row
+    assert "sign_ok" in row and _flag(row, "sign_ok") is False, row
+
+
+@pytest.mark.parametrize("polygon", list(MALFORMED_POLYGONS.values()), ids=list(MALFORMED_POLYGONS))
+def test_run_one_malformed_truth_polygon_counts_the_scans_faces_as_missed(replay, polygon):
+    # The spec's 7d decision: a malformed polygon counts *that scan's* measured
+    # faces as missed in AC 7, so the well-formed face (which the fake scan's
+    # face lies inside) is missed too.
+    faces = [{"name": "front", "angle_deg": -40, "points": "up", "polygon": TRUTH_POLY},
+             {"name": "bad", "angle_deg": 30, "points": "down", "polygon": polygon}]
+    entry = replay(_make_scan(replay.root), truth=_truth_for(faces))
+    _assert_error_entry(entry)
+    rows = _pairs(entry)
+    assert set(rows) >= {"front", "bad"}, f"rows {sorted(rows)}"
+    for name in ("front", "bad"):
+        assert rows[name]["app"] is None, rows[name]
+        assert _flag(rows[name], "sign_counts") is True, rows[name]
+        assert _flag(rows[name], "sign_ok") is False, rows[name]
+
+
+@pytest.mark.parametrize("left", [0, 1])
+def test_run_one_scan_without_frames_does_not_line_up(replay, monkeypatch, left):
+    # No (or one) frame_*.jpg in the folder: lineup_ok is false. The real
+    # scan_volume is used, which raises for fewer than MIN_FRAMES frames.
+    monkeypatch.setattr(volume_scan, "scan_volume", REAL_SCAN_VOLUME)
+    if hasattr(evs, "scan_volume"):
+        monkeypatch.setattr(evs, "scan_volume", REAL_SCAN_VOLUME)
+    folder = _make_scan(replay.root)
+    for p in sorted(folder.glob("frame_*.jpg"))[left:]:
+        p.unlink()
+    assert len(list(folder.glob("frame_*.jpg"))) == left
+    entry = replay(folder)
+    assert "lineup_ok" in entry, f"entry has no lineup_ok: keys {sorted(entry)}"
+    assert _flag(entry, "lineup_ok") is False, entry
+
+
+def test_run_one_scan_without_frames_does_not_line_up_even_if_the_scan_returns(replay):
+    # The same with the fake scan, which returns a result for no frames
+    # (frames_used 0, lineup_needed(0) == 0): 0 of 0 is not a line-up.
+    folder = _make_scan(replay.root)
+    for p in folder.glob("frame_*.jpg"):
+        p.unlink()
+    entry = replay(folder)
+    assert "lineup_ok" in entry, f"entry has no lineup_ok: keys {sorted(entry)}"
+    assert _flag(entry, "lineup_ok") is False, entry
+
+
+def test_run_one_other_scans_still_run_after_a_broken_one(replay):
+    bad = _make_scan(replay.root, name="2026-11-27_000000_7bbroken")
+    (bad / "scan.json").write_text("{not json")
+    good = _make_scan(replay.root)
+    _assert_error_entry(replay(bad, truth=_truth_for(name=bad.name)))
+    assert not replay(good).get("error")
+
+
+# ---------------------------------------------------------------------------
+# run_one / report (slice 7d): wall_plane_moved_deg / wall_plane_disagrees
+# ---------------------------------------------------------------------------
+#
+# Spec (human, 2026-11-30): wall_plane_disagrees is null when there was no
+# joint fit (wall_plane_moved_deg null), "unchecked, not agreed"; the replay
+# prints "(unchecked: no joint fit)". A true flag is printed as a WARNING. The
+# entry may hold the result's fields at its top level or under "result".
+# report(o, truth) takes run_one's entry (signature seen at run time).
+
+WALL_PLANE_CASES = {"agrees": (3.2, False), "disagrees": (18.9, True), "no_fit": (None, None)}
+
+
+def _wall_plane_entry(replay, monkeypatch, moved, disagrees, name=SCAN_NAME):
+    def fake(*a, **k):
+        frames = k.get("frames", a[1] if len(a) > 1 else [])
+        r = _fake_scan_result(len(frames))
+        r.update(wall_plane_moved_deg=moved, wall_plane_disagrees=disagrees)
+        return r
+    monkeypatch.setattr(volume_scan, "scan_volume", fake)
+    if hasattr(evs, "scan_volume"):
+        monkeypatch.setattr(evs, "scan_volume", fake)
+    entry = replay(_make_scan(replay.root, name=name), truth=_truth_for(name=name))
+    assert not entry.get("error"), entry
+    return entry
+
+
+def _report_text(entry, capsys, name):
+    capsys.readouterr()
+    evs.report(entry, _truth_for(name=name))
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("case", list(WALL_PLANE_CASES))
+def test_run_one_carries_the_wall_plane_fields(replay, monkeypatch, case):
+    moved, disagrees = WALL_PLANE_CASES[case]
+    entry = _wall_plane_entry(replay, monkeypatch, moved, disagrees)
+    holder = entry if "wall_plane_disagrees" in entry else entry.get("result")
+    assert isinstance(holder, dict) and "wall_plane_disagrees" in holder and "wall_plane_moved_deg" in holder, \
+        f"wall plane fields not in the entry (nor its result): keys {sorted(entry)}"
+    assert holder["wall_plane_moved_deg"] == moved, holder["wall_plane_moved_deg"]
+    assert holder["wall_plane_disagrees"] is disagrees, holder["wall_plane_disagrees"]
+
+
+def test_report_prints_unchecked_and_warning(replay, monkeypatch, capsys):
+    # Counted against the agreeing case, so other lines of the report that
+    # might say "WARNING" or "unchecked" don't matter.
+    out = {}
+    for case, (moved, disagrees) in WALL_PLANE_CASES.items():
+        name = f"2026-11-27_000000_7d{case}"
+        out[case] = _report_text(_wall_plane_entry(replay, monkeypatch, moved, disagrees, name), capsys, name)
+    assert out["no_fit"].lower().count("unchecked") > out["agrees"].lower().count("unchecked"), \
+        f"no 'unchecked' for a null flag:\n{out['no_fit']}"
+    assert out["disagrees"].count("WARNING") > out["agrees"].count("WARNING"), \
+        f"no WARNING for wall_plane_disagrees true:\n{out['disagrees']}"

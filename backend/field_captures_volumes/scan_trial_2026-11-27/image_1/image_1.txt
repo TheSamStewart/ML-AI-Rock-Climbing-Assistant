@@ -3,5 +3,5 @@ left angle -48 vs -52
 right angle -5 vs 7
 bottom angle 30 vs non
 
-Outlines are fucked
+Outlines are badly wrong
 maybe model retrain will help

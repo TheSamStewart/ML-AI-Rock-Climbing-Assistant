@@ -67,7 +67,7 @@ flowchart LR
 **Why this order:**
 - **The eval (#41) comes before any prompt enrichment.** Each enrichment's done-when includes "the eval score doesn't drop", so the eval has to exist first.
 - **Hold type (#43) builds the classifier.** #44–#47 probably extend the same call instead of adding new ones.
-- **#37 needs your data, and #38 your gym trials,** so they run alongside the other code work. #38 also has code slices of its own (4–7c) between trials.
+- **#37 needs your data, and #38 your gym trials,** so they run alongside the other code work. #38 also has code slices of its own (4–7d) between trials.
 - **The Fable review (#40) includes the coaching prompt.** If you'd rather its prompt changes were scored, move it after #41.
 - #42 (feedback) and #53 (visual) don't depend on anything, so start them whenever suits.
 
@@ -80,6 +80,8 @@ flowchart LR
 ## Decisions (across issues)
 - 2026-11-26: workflow is milestone → one GitHub issue per criterion → one branch per issue (`<type>/<n>-<slug>`) → slices. See `docs/docs.md`.
 - 2026-11-26: `architecture.md`, `testing.md`, `decisions.md` and `measurements.md` are held until the current **issue** is complete (was: feature), then updated in its last slice.
+- 2026-11-28 (#38 → #36): **two wall-angle readouts until #36.** `/dev/volume-scan` uses its own no-EXIF focal fallback (26 mm on a 4:3 sensor's long side: 2884 px on the app's photos); `/detect` still uses `angle.focal_px` (2542 px), up to about 2° apart on the same photo. #38 can't change `/detect`; #36 moves `/detect` to the same fallback, checked with `eval_angle` before and after.
+- 2026-11-28 (#38): **cm thresholds in `volume_scan` are an accepted exception** to "the backend works in bolt spacings": volume sizes are physical and don't scale with a gym's bolt spacing. Goes into `decisions.md` when #38 is done.
 
 ## Parked plans (read before starting the matching issue)
 
