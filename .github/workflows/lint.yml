@@ -35,7 +35,8 @@ permissions: {}
 env:
   APP_DIR: mobile/ML-Rock-Climbing-App
   # Ruff from the pinned `lint` group only, not the whole backend.
-  RUFF: uv run --frozen --only-group lint ruff
+  # -q keeps uv's own messages (venv creation, downloads) out of the lint output.
+  RUFF: uv run -q --frozen --only-group lint ruff
 
 jobs:
   lint:
@@ -202,7 +203,13 @@ jobs:
           path: ${{ runner.temp }}/lint-results
 
       - name: Apply the auto-fixes and set up Claude's notes folder
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # The action loads the repo's .claude/settings.json, whose branch
+          # guard hook blocks edits on a detached HEAD. A local claude/* branch
+          # (never pushed) is what the guard expects for a Claude session.
+          git switch -q -c "claude/lint-fixup-pr-$PR_NUMBER"
           r="$RUNNER_TEMP/lint-results"
           if [ -s "$r/autofix.patch" ]; then git apply "$r/autofix.patch"; fi
           mkdir -p .lint-fixup
@@ -242,6 +249,22 @@ jobs:
             --allowedTools "Read,Edit,Glob,Grep,Bash(uv run --frozen --only-group lint ruff check:*),Bash(npx eslint:*)"
             --disallowedTools "Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
 
+      - name: Report anything Claude was blocked from
+        # The action reports success even when tool calls were denied, so
+        # surface denials instead of letting the fix-up look silently empty.
+        if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          denials=$(jq -r '[.[] | select(.type=="result") | .permission_denials[]?] | .[] | "\(.tool_name): \(.tool_input | tostring | .[0:200])"' "$EXEC_FILE" 2>/dev/null || true)
+          if [ -n "$denials" ]; then
+            printf '%s\n' "$denials" > "$RUNNER_TEMP/claude-denials.txt"
+            echo "::warning title=Claude was blocked::$(wc -l < "$RUNNER_TEMP/claude-denials.txt") tool call(s) denied. See the job summary."
+            { echo "## Claude was blocked from"; echo; echo '```'; cat "$RUNNER_TEMP/claude-denials.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No denied tool calls."
+          fi
+
       - name: Save Claude's changes as a patch
         # Only once Claude has run (not when the API-key check stopped the job).
         if: ${{ !cancelled() && (steps.claude.outcome == 'success' || steps.claude.outcome == 'failure') }}
@@ -250,6 +273,7 @@ jobs:
           out="$RUNNER_TEMP/claude-fixup"
           mkdir -p "$out"
           [ -f .lint-fixup/SUMMARY.md ] && cp .lint-fixup/SUMMARY.md "$out/SUMMARY.md"
+          [ -f "$RUNNER_TEMP/claude-denials.txt" ] && cp "$RUNNER_TEMP/claude-denials.txt" "$out/denials.txt"
           rm -rf .lint-fixup
           ruff_out=$(cd backend && $RUFF check . --output-format=concise 2>&1); ruff_rc=$?
           eslint_out=$(cd "$APP_DIR" && npx eslint . --max-warnings=0 2>&1); eslint_rc=$?
@@ -387,6 +411,13 @@ jobs:
               else
                 cat "$c/SUMMARY.md"
               fi
+            fi
+            if [ -s "$c/denials.txt" ]; then
+              echo; echo "**Claude was blocked from some actions** (its fix may be incomplete):"
+              echo; echo '```'; head -n 20 "$c/denials.txt"; echo '```'; echo
+            fi
+            if [ "$BY" = claude ]; then
+              :
             elif [ -s "$RUNNER_TEMP/rejected-paths.txt" ]; then
               echo "**Claude's patch was dropped** because it changed files it isn't allowed to (CI, lint config, dependencies or agent config):"
               echo; sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/rejected-paths.txt"; echo

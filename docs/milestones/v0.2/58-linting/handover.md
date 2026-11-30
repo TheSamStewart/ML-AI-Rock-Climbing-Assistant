@@ -7,12 +7,13 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | Slice | Scope | Status |
 |---|---|---|
 | 1 | Ruff + ESLint config; fix every existing problem | ✅ Done 2026-11-30 |
-| 2 | `lint.yml`: lint, auto-fix patch, Claude fix-up, fix-up PR | ☐ To do |
-| 3 | Test PR; `docs/Linting.md`; held docs | ☐ To do |
+| 2 | `lint.yml`: lint, auto-fix patch, Claude fix-up, fix-up PR | ✅ Done 2026-11-30 (Claude step unverified: no API key yet) |
+| 3 | Test PR; `docs/Linting.md`; held docs | ✅ Done 2026-11-30 (fix-up PR creation blocked by a repo setting) |
 
 **Needs from the human:**
-1. Add #58 to `docs/milestones/v0.2/milestone.md` (left alone here: #38 has uncommitted edits to it).
-2. Run `uv run python -m accuracy_checks.eval_scale --accuracy ../mobile/ML-Rock-Climbing-App/assets/known_measurements/reference/*.jp*g` locally (needs `models/best.pt`): `wall_analysis/bolts.py` had a variable rename.
+1. Add the `ANTHROPIC_API_KEY` repo secret, and turn on Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests". Then re-run the Lint workflow on test PR #60 to see the Claude fix-up and the fix-up PR end to end, and close #60, the fix-up PR and branch `lint-fixup/pr-60`.
+2. Add #58 to `docs/milestones/v0.2/milestone.md` (left alone here: #38 has uncommitted edits to it).
+3. Run `uv run python -m accuracy_checks.eval_scale --accuracy ../mobile/ML-Rock-Climbing-App/assets/known_measurements/reference/*.jp*g` locally (needs `models/best.pt`): `wall_analysis/bolts.py` had a variable rename.
 
 ## Rules for agents
 1. At the start of a session, read Status and the newest log entry.
@@ -27,6 +28,52 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 - `CLAUDE.md`: its "3 lint problems pre-exist" line is out of date.
 
 ## Slice log (newest first)
+
+### 2026-11-30 · Slice 3: test PR, docs/Linting.md, held docs
+
+**Status:** Complete for what CI can show without the API key and the Actions PR setting (AC5: partly met, see Results).
+
+**What changed**
+- New `docs/Linting.md`: what Ruff and ESLint check and what they stop, how to run them locally, the PR fix-up flow, one-time repo setup.
+- Held docs (lint/CI facts only): `docs/architecture.md` (`lint.yml`, `Linting.md` in the directory map), `docs/testing.md` (status row, `ruff check` and `npm run lint` under Running locally), `docs/decisions.md` (new "Linting: Ruff, ESLint and fix-up PRs" entry).
+- `CLAUDE.md` and `.claude/skills/handover/SKILL.md`: `npm run lint` is clean now (was "3 lint problems pre-exist").
+- `.github/workflows/lint.yml`, from the test: "Save/Upload Claude's patch" only run once Claude has run (they ran after the key check and failed with "Not a git repository"); a refused `gh pr create` now names the setting to turn on and puts the would-be PR body in the job summary.
+- Test PR #60 (`claude/58-lint-test` → this branch, "DO NOT MERGE: #58 lint test"): `backend/api/lint_test_58.py` with F401 + I001 (auto-fixable) and F841 (not).
+
+**Results** (run 46475707915, the second run on #60; the first, 46475377451, behaved the same apart from the two bugs fixed above)
+- `lint`: ❌ as intended. Reported `I001`, `F401` and `F841` in `api/lint_test_58.py`; auto-fix cleared I001 and F401; F841 left.
+- `claude-fix`: ❌ as intended, at the first step: `ANTHROPIC_API_KEY repo secret is not set, so the Claude fix-up was skipped...`. Claude itself has **not** run yet (the action's inputs, model id and permissions are unverified).
+- `open-fixup-pr`: committed the auto-fix to `lint-fixup/pr-60` (diff: removes `import json` only) and pushed it ✅. Opening the PR failed: `GitHub Actions is not permitted to create or approve pull requests`. The job now says: "Turn on Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests', then re-run this job."
+- `close-stale-fixup`: skipped (lint had problems) ✅.
+- Main PR #59: Lint ✅ on every push (e.g. run 46475704292); Pytest ✅ on df10e7d (run 46474720489), which already held all of slice 1's code changes.
+- AC status: 1 ✅, 2 ✅, 3 ✅ (fixes made and pushed to the fix-up branch; the PR itself is waiting on the setting), 4 partly (fails clearly without the key; Claude's fix not yet seen), 5 partly (recorded here), 6 ✅.
+
+**Decisions** (recorded in spec: yes)
+
+**Questions for the human:** none.
+
+**Known issues / context for the next session**
+- With the key and setting in place, re-run the Lint workflow on #60. Check that Claude removes `unused_result` (keeping `os.getcwd()` or the variable as it sees fit), writes `SUMMARY.md`, and that the fix-up PR body reads well. If claude-code-action complains about the token, try dropping `github_token` (it then needs the Claude GitHub App and `id-token: write`).
+- Fix-up PRs opened by `GITHUB_TOKEN` don't run checks themselves (documented in `Linting.md`).
+- Cosmetic: setup-uv prints a `VIRTUAL_ENV ... does not match` warning before Ruff output; harmless.
+- The issue folder stays here (not `completed/`), and `milestone.md` is untouched: #58 isn't in it yet, and AC4/5 wait on the human.
+
+**Human:** Reviewed: no · Notes:
+
+### 2026-11-30 · Slice 2: Lint workflow
+
+**Status:** Complete
+
+**What changed**
+- New `.github/workflows/lint.yml`: jobs `lint`, `claude-fix`, `open-fixup-pr`, `close-stale-fixup`; design and security in spec.md Decisions.
+- Reviewer findings fixed in commit 6bfe814: `!cancelled()` instead of `always()`; Claude patches touching `.github/`, `.claude/`, `CLAUDE.md`, lint config, `pyproject.toml`, `uv.lock` or `package*.json` are dropped; `overwrite: true` on artifacts; a run with nothing to propose closes a stale fix-up PR; a failed Claude-artifact download is reported; PR body capped under GitHub's 65,536 chars; `persist-credentials: false` with an explicit token on the push.
+- Accepted (spec): `npx eslint` in `claude-fix` runs PR-controlled config with the API key in the environment. Same-repo authors only, so no escalation.
+
+**Results:** Lint ✅ on #59. YAML parses; actionlint couldn't be run in the cloud session (downloading and running its binary was blocked), so GitHub's own run is the validation.
+
+**Decisions** (recorded in spec: yes)
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-30 · Slice 1: Ruff + ESLint config, existing problems fixed
 
