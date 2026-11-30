@@ -15,7 +15,13 @@ dependencies = [
 ]
 
 [dependency-groups]
+# Ruff alone, so CI can lint without installing the full backend
+# (uv sync --only-group lint). Pinned so CI and local runs agree on the rules.
+lint = [
+    "ruff==0.17.6",
+]
 dev = [
+    { include-group = "lint" },
     "fakeredis>=2.37.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
@@ -35,3 +41,14 @@ markers = [
 [tool.coverage.run]
 source = ["api", "coaching", "wall_analysis.detection"]
 omit = ["tests/*"]
+
+# Linting (issue #58, see docs/Linting.md). Rules are listed explicitly because
+# Ruff's built-in default set changes between versions.
+[tool.ruff]
+src = [".", "tests"]
+
+[tool.ruff.lint]
+# E4/E7/E9: import, statement and syntax errors; F: Pyflakes (undefined or
+# unused names, broken f-strings...); I: import sorting.
+# Not on: E501 (line length, ~1,000 hits) and `ruff format` (33 files).
+select = ["E4", "E7", "E9", "F", "I"]

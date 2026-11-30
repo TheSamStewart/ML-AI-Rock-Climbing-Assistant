@@ -10,8 +10,8 @@ import pytest
 
 from coaching import worker as worker_module
 from coaching.worker import (
-    COACHING_OUTPUT_SCHEMA,
     CENTROID_ALLOWANCE_CM,
+    COACHING_OUTPUT_SCHEMA,
     COACHING_SYSTEM_PROMPT,
     DISTANCE_MARGIN_PCT,
     DISTANCE_MARGIN_PCT_BY_TIER,

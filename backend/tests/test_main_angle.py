@@ -2,15 +2,14 @@
 import json
 import math
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from unittest.mock import patch
 
-from wall_analysis import detection
-from wall_analysis import scale
-from coaching import worker
 from api.main import app
+from coaching import worker
+from wall_analysis import detection, scale
 
 pytestmark = pytest.mark.anyio
 

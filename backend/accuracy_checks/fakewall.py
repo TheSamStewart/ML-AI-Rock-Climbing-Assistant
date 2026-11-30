@@ -154,12 +154,12 @@ def _base_wall(vol: Vol) -> np.ndarray:
     """Base corners in wall cm, ordered so that for a wedge base[1]-base[2] and
     base[3]-base[0] are the two edges the ridge spans (volume.faces_from_top's
     convention)."""
-    w, l = vol.size
+    w, ln = vol.size
     if vol.family == "pyramid3":
         angles = np.radians([90.0, 210.0, 330.0])
-        pts = np.column_stack([w / 2 * np.cos(angles), l / 2 * np.sin(angles)])
+        pts = np.column_stack([w / 2 * np.cos(angles), ln / 2 * np.sin(angles)])
     else:
-        pts = np.array([[-w / 2, -l / 2], [w / 2, -l / 2], [w / 2, l / 2], [-w / 2, l / 2]])
+        pts = np.array([[-w / 2, -ln / 2], [w / 2, -ln / 2], [w / 2, ln / 2], [-w / 2, ln / 2]])
     t = np.radians(vol.rotation_deg)
     rot = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
     return pts @ rot.T + np.asarray(vol.centre, dtype=float)

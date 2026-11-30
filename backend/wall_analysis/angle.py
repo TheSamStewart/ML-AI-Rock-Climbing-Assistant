@@ -148,7 +148,8 @@ TIE_RATIO = 0.85
 def bolt_candidates(lattice, size: tuple[int, int], f: float) -> np.ndarray:
     """(N, 2, 3): the two candidate normals at each fitted bolt, NaN where the
     local metric allows none."""
-    from wall_analysis import scale  # local import: scale is large and angle.py's maths stands alone
+    # local import: scale is large and angle.py's maths stands alone
+    from wall_analysis import scale
 
     out = np.full((len(lattice.xy), 2, 3), np.nan)
     if len(lattice.xy) == 0:

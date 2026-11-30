@@ -1,25 +1,24 @@
 import io
 import json
 import math
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from redis.exceptions import RedisError
-from unittest.mock import patch
 
-from wall_analysis import detection
-from wall_analysis import scale
-from coaching import worker
 from api.main import (
-    app,
     DEFAULT_BOLT_SPACING_CM,
     DETECTIONS_TTL_SECONDS,
     IDEMPOTENCY_TTL_SECONDS,
     MAX_BOLT_SPACING_CM,
     MIN_BOLT_SPACING_CM,
     MIN_SELECTED_HOLDS,
+    app,
 )
+from coaching import worker
+from wall_analysis import detection, scale
 
 # mock_celery_task and mock_redis_client are autouse fixtures from conftest.py.
 # Every test is async (httpx + ASGITransport) so the fake redis is awaited on

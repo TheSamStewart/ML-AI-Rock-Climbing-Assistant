@@ -262,10 +262,10 @@ def _line_hits(points: np.ndarray, anchors: np.ndarray, tolerance: float):
         near = (anchors[:, 2] >= lo / SIZE_RATIO) & (anchors[:, 2] <= hi * SIZE_RATIO)
         if not near.any():
             continue
-        h, a, l, n = _line_hits_band(
+        h, a, ln, n = _line_hits_band(
             points[rows, :2], points[rows, 2], anchors[near, :2], anchors[near, 2], tolerance
         )
-        hit[rows], angle[rows], length[rows] = h, a, l
+        hit[rows], angle[rows], length[rows] = h, a, ln
         nb[rows] = np.where(n >= 0, np.flatnonzero(near)[np.maximum(n, 0)], -1)
     return hit, angle, length, nb
 

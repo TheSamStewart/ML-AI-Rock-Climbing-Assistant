@@ -5,6 +5,8 @@ const expoConfig = require("eslint-config-expo/flat");
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ["dist/*"],
+    // Generated folders (same list as .prettierignore), so a local
+    // `npm run lint` matches CI's clean checkout.
+    ignores: ["dist/*", ".expo/*", ".expo-shared/*", "web-build/*", "android/*", "ios/*", "expo-env.d.ts"],
   }
 ]);
