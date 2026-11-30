@@ -210,6 +210,7 @@ jobs:
           printf '%s\n' "<!-- Claude: replace this line with your summary. -->" > .lint-fixup/SUMMARY.md
 
       - name: Claude fixes the remaining problems
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -242,7 +243,8 @@ jobs:
             --disallowedTools "Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
 
       - name: Save Claude's changes as a patch
-        if: ${{ !cancelled() }}
+        # Only once Claude has run (not when the API-key check stopped the job).
+        if: ${{ !cancelled() && (steps.claude.outcome == 'success' || steps.claude.outcome == 'failure') }}
         run: |
           set +e
           out="$RUNNER_TEMP/claude-fixup"
@@ -258,7 +260,7 @@ jobs:
           { echo "## Claude fix-up"; echo; cat "$out/SUMMARY.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Claude's patch
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.claude.outcome == 'success' || steps.claude.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: claude-fixup
@@ -424,8 +426,18 @@ jobs:
             gh pr edit "$existing" --body-file "$body"
             echo "Updated fix-up PR #$existing" >> "$GITHUB_STEP_SUMMARY"
           else
-            gh pr create --base "$HEAD_REF" --head "$FIXUP_BRANCH" \
-              --title "Lint fix-up for #$PR_NUMBER" --body-file "$body" >> "$GITHUB_STEP_SUMMARY"
+            if ! gh pr create --base "$HEAD_REF" --head "$FIXUP_BRANCH" \
+              --title "Lint fix-up for #$PR_NUMBER" --body-file "$body" > "$RUNNER_TEMP/pr.txt" 2>&1; then
+              cat "$RUNNER_TEMP/pr.txt"
+              msg="Couldn't open the fix-up PR. The fixes are on branch $FIXUP_BRANCH."
+              if grep -q "not permitted to create" "$RUNNER_TEMP/pr.txt"; then
+                msg="$msg Turn on Settings > Actions > General > Workflow permissions > 'Allow GitHub Actions to create and approve pull requests', then re-run this job."
+              fi
+              echo "::error title=Fix-up PR not opened::$msg"
+              { echo "## Fix-up PR not opened"; echo "$msg"; echo; echo "PR body that would have been used:"; echo; cat "$body"; } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/pr.txt" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   close-stale-fixup:
