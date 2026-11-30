@@ -7,16 +7,16 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | Slice | Scope | Status |
 |---|---|---|
 | 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
-| 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ☐ To do |
+| 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ▶ In progress (tools built and committed in `f543626`; waiting for the human's labels, see newest entry) |
 | 3 | Plan 4b: Roboflow/Kaggle crops, train YOLO-cls and a DINOv2 linear classifier on Colab | ☐ To do |
 | 4 | Local classifier in the backend; fine-tune on our labels; choose or combine | ☐ To do |
 | 5 | App: show each hold's type | ☐ To do |
 | 6 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-0. Next session: re-run the tests first (see "Not yet confirmed by a full-suite run" in the newest entry), then `/start-slice 2`.
-1. Approve the spec, and confirm the "proposed" decisions in spec Decisions.
-2. Before slice 2: label the hold types on about 10 captures (sheets generated for you), and 2–3 of them twice, a few days apart.
+0. **Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447.
+1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
+2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
 3. Before slice 3: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
 4. Before slice 3: approve `torch.hub` (or `timm`) for DINOv2.
 
@@ -52,6 +52,77 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-11-29 · Slice 2 (in progress): labelling page, scoring, retry fixes
+
+**Status:** Partial. The tools are built, tested and committed (`f543626`, pushed). The rest of the slice is waiting for the human's labels. No `hold_types.json` exists yet.
+
+**What changed**
+- `backend/accuracy_checks/label_hold_types.py` (new, **temporary**: remove it in slice 6 at the latest; see spec Decisions → "Slice 2 labelling"):
+  - A local labelling page: a stdlib `ThreadingHTTPServer` on 127.0.0.1:8765 with an inline HTML page, and no new dependencies.
+  - Keys: 1–9 and 0 set the type; Shift+number sets the second type first; Enter accepts Haiku's guess; U = can't tell; N = not a hold.
+  - Every answer is saved at once, atomically.
+  - **Pass 1** writes `field_captures/<capture>/hold_types.json`. Haiku's answers are copied into `prefill`, and `type` stays `null` until the human confirms or picks a type.
+  - **Pass 2** is blind and writes `hold_types_2.json`.
+  - Crops are cached in `%TEMP%/label_hold_types/`.
+- `backend/accuracy_checks/hold_type_metrics.py` (new): `truth_from_labels`, `predictions_from_result`, `score` and `agreement`, plus `format_score`.
+  - `score` reports lenient accuracy (the headline: a prediction matching `type` or `type2` counts), strict accuracy, per-class precision/recall/F1, macro-F1, the confusion matrix, coverage, the `other` rate, and confidence bands.
+  - `agreement` compares two sets of types.
+- `backend/accuracy_checks/eval_hold_type.py`:
+  - `--config haiku-sheets | haiku-crops | sonnet-crops`. The crop configs send one 400 px crop per hold, 15 per call. Sonnet 5.5 uses `thinking: {"type": "between_tools"}`, because it rejects `disabled`. Each config saves to its own temp folder.
+  - `--score-only` (no API calls) and `--compare DIR` (run-to-run agreement).
+  - After every run it prints the score against pass 1, how often the pre-fill was kept, and, where pass 2 exists, the score against pass 2, the human's agreement with themselves, and the anchoring check.
+- `backend/wall_analysis/hold_type.py` (the three fixes the human chose for slice 2):
+  - No retry for HTTP 400, 401, 403, 404, 413 or 422 (`NO_RETRY_STATUS`).
+  - A pause before retrying 429, 529, other 5xx and connection errors: `retry-after`, else `RETRY_PAUSE_S` 0.75 s. It's capped at `RETRY_PAUSE_MAX_S` 2 s, and it always leaves `MIN_CALL_SECONDS` + `PAUSE_MARGIN_S` (0.1 s).
+  - One WARNING per failed call: the pass, the first id, the number of holds sent, and the error.
+  - Its own `HoldTypeError` when building the sheets uses up the budget (final review concern 3).
+  - `HoldTypeError` now carries `retryable` and `pause_s`, and `_run_pass` takes `(sheet, ids, pause)` jobs and returns each job's error.
+- **Tests** (Tester, from the spec):
+  - `test_hold_type.py`: the 400/401 cases and the retry-timeout test updated for the new contract, plus the new retry, pause, log and budget tests.
+  - `test_hold_type_metrics.py` (new).
+  - `test_label_hold_types.py` (new). The human had it trimmed from 129 cases to 5 tests (12 cases) that protect the labels.
+- `spec.md`: the slice 2 contracts (labelling, scoring), the three new Retry pass bullets and the budget message in the slice 1 contract, and Decisions → "Slice 2 labelling" (the tool, all 15 captures, pass 1 pre-filled and pass 2 blind, the flags, spend approved, the tool is temporary, the tests trimmed). Slice 6 now includes removing the tool.
+
+**Results**
+- Tests:
+  - start of session, on `19f5db6`: `uv run python -m pytest` → **1125 passed, 1 skipped, 2 xfailed**. This confirms the final-review fixes.
+  - after this slice's changes, before the label-test trim: **1360 passed, 1 skipped, 2 xfailed** (10 min 13 s)
+  - after the trim: `tests/test_label_hold_types.py` → 12 passed (that file only)
+- **Haiku re-run (the pre-fill),** `eval_hold_type --parallel 5`, all 15 captures, current prompt, 17 s budget: 713 holds, **p90 4.50 s** (median 2.55 s), **0.098p** per photo, **100% coverage**, 0 retried or failed sheets.
+  - Types: jug 270, sloper 180, rail 103, crimp 47, volume 31, jib 21, pocket 20, pinch 18, macro 12, other 11.
+  - This meets AC 1's 5 s p90 and AC 4's 0.3p in a 5-photo burst. The old 7.6 s burst number predated the budget.
+- **Crop configs smoke-tested** on 171333 (12 holds):
+  - haiku-crops: 2.50 s, 0.044p
+  - sonnet-crops: 3.06 s, 0.875p, about **52p for all 713 holds**
+  - Sonnet called 4 of the 12 holds volumes; Haiku called 1.
+- **Scoring smoke-tested** on fake labels in a scratch copy. The real `field_captures` folders weren't touched.
+- Accuracy checks (scale, angle, detection): not run, because nothing they cover changed. App: unchanged.
+- Against the slice's done-when: **not met yet**. There are no labels, so there are no baseline numbers and no agreed target.
+
+**Decisions** (recorded in spec: yes, Decisions → "Slice 2 labelling")
+- The human chose: option C (a click-to-label page); all 15 captures ("use whatever you can find in the project"); the eval spend (including Sonnet); the tool is temporary; the tests trimmed.
+- Agent's recommendation, accepted: pass 2 is blind.
+- Agent's choice: the "can't tell" and "not a hold" flags are left out of accuracy and reported separately.
+- The 7 volume scans in `field_captures_scans.zip` have no detection lists, so they aren't used.
+
+**Questions for the human**
+1. The spec is still marked unapproved, and so are its "proposed" decisions (Needs from the human, 1).
+
+**Known issues / context for the next session**
+- **The rest of slice 2, once pass 1 labels exist:**
+  1. `uv run python -m accuracy_checks.eval_hold_type --score-only`: scores the saved Haiku answers for free.
+  2. `--config haiku-crops --parallel 5` and `--config sonnet-crops --parallel 5` (about 52p).
+  3. A second Haiku run into another folder (`--out`), then `--compare` for run-to-run agreement.
+  4. Agree the AC 3 target from the numbers.
+  5. After pass 2 (a few days later): self-agreement and the anchoring check, which print automatically.
+- **Haiku's confidences never reach 0.8, and most are exactly 0.5,** so the confidence bands may not separate right from wrong answers. Check this on the real labels. If confidence doesn't predict errors, the coaching flag `type_low_confidence` (< 0.5) means little.
+- The pre-fill comes from `%TEMP%/eval_hold_type/<capture>/result.json` and is copied into each label file when the file is first opened. A haiku-sheets eval run overwrites that folder, but label files already created keep their pre-fill.
+- The label-test trim came after the last full-suite run. Run the full suite once at the start of the next session.
+- `backend/field_captures_scans.zip` is still untracked. Keep it out of commits.
+- **Still to do in this issue's last slice** (docs held until the issue is done): `architecture.md` (`accuracy_checks/hold_type_metrics.py`), `testing.md` (how the hold-type eval and labels work), and removing the labelling tool.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-29 · Slice 1 follow-ups: every hold typed, retry pass, shorter limits
 
