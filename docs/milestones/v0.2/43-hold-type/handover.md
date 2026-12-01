@@ -14,7 +14,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 6 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-0. **Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447.
+0. **Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
 2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
 3. Before slice 3: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).

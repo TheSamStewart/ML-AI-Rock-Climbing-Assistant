@@ -1,0 +1,286 @@
+{
+ "capture": "2026-11-18_172513_a23e8649",
+ "pass": 1,
+ "prefilled": false,
+ "prefill_model": null,
+ "updated_at": "2026-12-01T12:34:34+00:00",
+ "complete": false,
+ "holds": {
+  "0": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "1": {
+   "type": "pinch",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "2": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "3": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "4": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "5": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "6": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "7": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "8": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "9": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "10": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "11": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "12": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "13": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "14": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "15": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "16": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "17": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "18": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "19": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "20": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "21": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "22": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "23": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "24": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "25": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "26": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "27": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "28": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "29": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "30": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "31": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "32": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "33": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "34": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "35": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "36": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "37": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "38": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "39": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "40": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "41": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "42": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "43": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "44": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "45": {
+   "type": null,
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  }
+ }
+}

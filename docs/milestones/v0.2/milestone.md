@@ -105,3 +105,12 @@ flowchart LR
 - **Read the `claude-api` skill before writing the calls,** for current model ids, structured outputs and image inputs.
 
 Since #43 now needs measured accuracy and the eval, **option B fits the new criteria better**. Decide at `/start-slice` on that issue.
+
+### Orientation decides the label (#43 and #44): decided 2026-12-01
+
+What a hold *is* depends on how it's mounted, not just its shape: the same plastic can be a different hold once it's turned. Full decision: `43-hold-type/spec.md` → Decisions → "Type as mounted, then facing".
+- **`type` = how the hold climbs as mounted.** Only a change of grip changes the type (a turned pinch that climbs like a jug is `jug`).
+- **`facing` = which way it faces:** `up`, `down` (undercling), `left`, `right`, `none`. Undercling and sidepull aren't types. Gaston vs sidepull depends on the hand, so coaching works it out.
+- **The classifier sees the hold as on the wall:** unrotated crops, plus the wall angle.
+- **One call, one label pass:** `facing` is labelled and classified in #43 slice 2. **#44 now covers** the facing accuracy target and how coaching uses facing, not a new classifier call.
+- **A "turned" tick box** while labelling, so the eval reports turned holds separately.

@@ -1,0 +1,82 @@
+{
+ "capture": "2026-11-18_171333_455a14e2",
+ "pass": 1,
+ "prefilled": false,
+ "prefill_model": null,
+ "updated_at": "2026-12-01T12:25:38+00:00",
+ "complete": true,
+ "holds": {
+  "0": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "1": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "2": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "3": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "4": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "5": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "6": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "7": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "8": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "9": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "10": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "11": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  }
+ }
+}

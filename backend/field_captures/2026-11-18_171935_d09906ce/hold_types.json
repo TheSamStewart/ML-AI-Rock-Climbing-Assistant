@@ -1,0 +1,196 @@
+{
+ "capture": "2026-11-18_171935_d09906ce",
+ "pass": 1,
+ "prefilled": false,
+ "prefill_model": null,
+ "updated_at": "2026-12-01T12:29:51+00:00",
+ "complete": true,
+ "holds": {
+  "0": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "1": {
+   "type": "other",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "2": {
+   "type": "pinch",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "3": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "4": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "5": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "6": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "7": {
+   "type": "pinch",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "8": {
+   "type": "crimp",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "9": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "10": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "11": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "12": {
+   "type": "macro",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "13": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "14": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "15": {
+   "type": "jug",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "16": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "17": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "18": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "19": {
+   "type": "crimp",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "20": {
+   "type": "volume",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "21": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "22": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "23": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "24": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "25": {
+   "type": "jib",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "26": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "27": {
+   "type": "rail",
+   "type2": null,
+   "flag": null,
+   "prefill": null
+  },
+  "28": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "29": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  },
+  "30": {
+   "type": null,
+   "type2": null,
+   "flag": "unclear",
+   "prefill": null
+  }
+ }
+}
