@@ -30,10 +30,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from wall_analysis import angle
-from wall_analysis import bolts
-from wall_analysis import scale
-from wall_analysis import volume
+from wall_analysis import angle, bolts, scale, volume
 
 #Sweep resolution: the photo is processed at this scale (bolt holes are not
 #needed here, only texture), and heights are tried every H_STEP_CM up to H_MAX_CM.

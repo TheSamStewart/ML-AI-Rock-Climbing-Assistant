@@ -31,6 +31,9 @@ ctrl + k then v to preview in vs code
 - [Volumes: say nothing unless sure](#volumes-say-nothing-unless-sure) — Status: Accepted · Date: 2026-11-20
 - [Keep predictions on the server for now](#keep-predictions-on-the-server-for-now) — Status: Accepted · Date: 2026-11-24
 
+**Tooling**
+- [Linting: Ruff, ESLint and fix-up PRs](#linting-ruff-eslint-and-fix-up-prs) — Status: Accepted · Date: 2026-11-30
+
 ## Stack Decisions
 
 ## Why Async Design
@@ -349,3 +352,20 @@ Why Chosen:
 - The model is the medium size (27M parameters at 1024 px), too heavy for cheap phones.
 - Coaching needs the Claude API, so the app needs signal regardless.
 - Speeding up the server (slice 13) is the cheaper win. A small "instant preview" model on the phone could be revisited later.
+
+## Linting: Ruff, ESLint and fix-up PRs
+
+Status: Accepted · Date: 2026-11-30 (issue #58; detail in `docs/Linting.md` and `docs/milestones/v0.2/58-linting/spec.md`)
+
+Explanation:
+
+Ruff lints the backend and ESLint (`eslint-config-expo`) the whole app. `lint.yml` runs both on every PR. Auto-fixes (`ruff check --fix`, `eslint --fix`) and Claude's fixes for the rest arrive as a separate fix-up PR into the PR's branch. CI never pushes to the PR's branch itself.
+
+Why Chosen:
+
+- Ruff's rules are listed explicitly (`E4, E7, E9, F, I`), because its default set changes between versions. Line length and `ruff format` stay off, since they'd mean a large reformat of existing code. Ruff is pinned (`ruff==0.17.6`) in a `lint` dependency group, so CI installs Ruff alone.
+- The existing problems (27 Ruff, 5 ESLint) were fixed rather than recorded as a baseline, so CI starts clean.
+- `npm run lint` covers the whole app. `expo lint` only covered `app/` and `components/`, and missed two errors in `hooks/`.
+- Fix-up PR rather than pushing to the PR branch: the branch is the human's, and commits pushed with `GITHUB_TOKEN` don't trigger checks.
+- Security: `pull_request` (not `pull_request_target`), least-privilege jobs, same-repo PRs only for the fix-ups, and Claude can't commit, push, or change CI, lint config or dependencies.
+

@@ -19,7 +19,7 @@ import { Asset } from 'expo-asset'
 //Uses a full-res reference photo: bolt-hole detection (and so distances) needs
 //roughly phone-camera resolution - below ~3000 px tall bolts are lost.
 
-async function useTestPhoto(setUri: (uri: string) => void) {
+async function loadTestPhoto(setUri: (uri: string) => void) {
   const [asset] = await Asset.loadAsync(require('../assets/known_measurements/reference/IMG_7504.jpeg'))
   setUri(asset.localUri ?? asset.uri)
 }
@@ -59,7 +59,7 @@ export function CameraScreen() {
                   title="Use Test Photo"
                   onPress={() => {
                     setGravity(null)
-                    useTestPhoto(setUri)
+                    loadTestPhoto(setUri)
                   }}
                 />
               </View>

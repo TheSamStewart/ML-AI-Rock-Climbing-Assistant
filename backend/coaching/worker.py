@@ -2,8 +2,9 @@ import json
 import logging
 import math
 import os
-from celery import Celery
+
 import anthropic
+from celery import Celery
 
 logger = logging.getLogger(__name__)
 

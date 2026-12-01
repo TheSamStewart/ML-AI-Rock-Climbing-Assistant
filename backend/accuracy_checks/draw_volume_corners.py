@@ -23,7 +23,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import ImageOps, Image
+from PIL import Image, ImageOps
 
 from accuracy_checks import eval_volume_field
 
@@ -51,9 +51,11 @@ def main() -> None:
 
     def on_mouse(event, px, py, *_):
         if event == cv2.EVENT_LBUTTONDOWN:
-            base.append(to_image(px, py)); order.append(base)
+            base.append(to_image(px, py))
+            order.append(base)
         elif event == cv2.EVENT_RBUTTONDOWN:
-            raised.append(to_image(px, py)); order.append(raised)
+            raised.append(to_image(px, py))
+            order.append(raised)
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(WINDOW, on_mouse)

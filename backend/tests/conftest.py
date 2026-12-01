@@ -1,10 +1,10 @@
 import io
 import json
+from unittest.mock import patch
 
 import fakeredis
 import pytest
 from PIL import Image
-from unittest.mock import patch
 
 # Shared across every test module in backend/. Patching "main.analysis_task.delay"
 # and "main.redis_client" forces main.py (and transitively worker.py,

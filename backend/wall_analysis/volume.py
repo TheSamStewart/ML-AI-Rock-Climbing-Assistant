@@ -147,7 +147,8 @@ def wall_plane(lattice, point: np.ndarray, K: np.ndarray, spacing_cm: float) -> 
     way the plane leans. `axis_ratio` should be 1 because the grid is square,
     so it doubles as a quality check on the fit.
     """
-    from wall_analysis import scale  # local import: scale is large and this module's maths stands alone
+    # local import: scale is large and this module's maths stands alone
+    from wall_analysis import scale
 
     homographies = scale.panel_homographies(lattice)
     if not homographies:

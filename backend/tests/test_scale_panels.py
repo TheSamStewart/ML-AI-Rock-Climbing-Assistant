@@ -35,19 +35,11 @@ from dataclasses import fields, replace
 import numpy as np
 import pytest
 
-from wall_analysis.scale import (
-    LATTICE_BASIS,
-    Lattice,
-    fit_lattice,
-    index_lattice,
-    panel_homographies,
-    segment_lengths,
-    segment_panels,
-)
+from coaching.worker import DISTANCE_MARGIN_PCT
 from test_scale import (
     AFFINE,
-    DEGRADED_P95,
     CLEAN_AFFINE_P95,
+    DEGRADED_P95,
     GENUINE_SCALE_CHANGES,
     HOMOGRAPHY,
     N_PAIRS,
@@ -74,7 +66,15 @@ from test_scale import (
     _two_panels,
     centred_square,
 )
-from coaching.worker import DISTANCE_MARGIN_PCT
+from wall_analysis.scale import (
+    LATTICE_BASIS,
+    Lattice,
+    fit_lattice,
+    index_lattice,
+    panel_homographies,
+    segment_lengths,
+    segment_panels,
+)
 
 MARGIN = DISTANCE_MARGIN_PCT / 100.0
 # Synthetic segmentation bars (bolts at least SIDE_CLEARANCE units from a seam
@@ -107,7 +107,7 @@ def _purity(panel, label):
     panel, label = np.asarray(panel), np.asarray(label)
     both = (panel >= 0) & (label >= 0)
     majority = {int(p): int(np.bincount(label[both & (panel == p)]).argmax()) for p in np.unique(panel[both])}
-    purity = float(np.mean([majority[int(p)] == l for p, l in zip(panel[both], label[both])])) if both.any() else 0.0
+    purity = float(np.mean([majority[int(p)] == lab for p, lab in zip(panel[both], label[both])])) if both.any() else 0.0
     coverage = float(np.mean(panel[label >= 0] >= 0)) if (label >= 0).any() else 0.0
     return purity, coverage, majority
 

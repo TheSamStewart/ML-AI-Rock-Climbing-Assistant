@@ -20,8 +20,8 @@ from httpx import ASGITransport, AsyncClient
 from PIL import Image
 
 from api import main
-from wall_analysis import volume_scan
 from api.main import app
+from wall_analysis import volume_scan
 
 BACKEND = Path(__file__).resolve().parents[1]
 SYNTH_DIR = BACKEND / "experiments" / "two_photo"

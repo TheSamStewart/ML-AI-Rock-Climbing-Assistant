@@ -24,9 +24,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from wall_analysis import bolts
-from wall_analysis import detection
-from wall_analysis import scale
+from wall_analysis import bolts, detection, scale
 
 #Held-out accuracy (--accuracy): bolts are split into folds; the lattice is
 #fitted without one fold, and distances between that fold's bolts (same

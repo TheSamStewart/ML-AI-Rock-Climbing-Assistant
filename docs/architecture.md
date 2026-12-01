@@ -76,10 +76,12 @@ ML-AI-Rock-Climbing-Assistant/
 │   └── refresh-lan-ip.ps1            # re-detects the host's LAN IP for the frontend container, see localhost.md
 ├── .github/workflows/
 │   ├── pytest.yml                    # CI: runs the full backend pytest suite with coverage
+│   ├── lint.yml                      # CI on every PR: Ruff + ESLint, auto-fix, Claude fix-up PR (see Linting.md)
 │   └── load-test.yml                 # manual/weekly: runs tests/load/simulate_load.py against a real stack
 ├── docs/
 │   ├── architecture.md               # what the system is, how it fits together
 │   ├── decisions.md                  # why each tech/pattern was chosen
+│   ├── Linting.md                    # Ruff + ESLint: what they check, how CI's fix-up PRs work
 │   ├── localhost.md                  # running the full stack locally
 │   ├── contributing.md
 │   ├── testing.md

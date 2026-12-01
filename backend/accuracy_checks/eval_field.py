@@ -27,8 +27,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from wall_analysis import scale
 from coaching import worker
+from wall_analysis import scale
 
 CAPTURES = Path(__file__).resolve().parents[1] / "field_captures"
 SPACING_CM = 25.0

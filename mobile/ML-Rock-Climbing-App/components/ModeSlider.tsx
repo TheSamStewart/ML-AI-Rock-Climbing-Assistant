@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useState } from 'react'
 import { StyleProp, StyleSheet, Text, View, ViewStyle, useWindowDimensions } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
@@ -43,14 +43,13 @@ export function ModeSlider({ size, onModeChange, children }: ModeSliderProps) {
 
   const translateX = useSharedValue(0)
   const savedTranslateX = useSharedValue(0)
-  const selectedRef = useRef(0)
+  const selectedIndex = useSharedValue(0)
   const [selected, setSelected] = useState(0)
 
-  //Runs once the slider settles - only fires onModeChange if the position actually changed
+  //Runs once the slider settles on a new position (the gesture's onEnd checks
+  //that the position actually changed, so a ref isn't read here during render)
 
   const handleSnap = (index: number) => {
-    if (index === selectedRef.current) return
-    selectedRef.current = index
     setSelected(index)
     onModeChange?.(index === 0 ? null : CAMERA_MODES[index - 1].key)
   }
@@ -69,6 +68,8 @@ export function ModeSlider({ size, onModeChange, children }: ModeSliderProps) {
       const index = Math.round(-translateX.value / spacing)
       translateX.value = withTiming(-index * spacing)
       savedTranslateX.value = -index * spacing
+      if (index === selectedIndex.value) return
+      selectedIndex.value = index
       scheduleOnRN(handleSnap, index)
     })
 

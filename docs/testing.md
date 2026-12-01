@@ -5,6 +5,7 @@
 | Automated testing | Workflow | Status |
 |-------------------|----------|--------|
 | Backend unit tests (pytest) | `pytest.yml` | **Current** (80 tests, 100% line coverage) |
+| Lint (Ruff + ESLint) | `lint.yml` | **Current**, see [Linting.md](Linting.md) |
 | Load test | `load-test.yml` | **Inactive / OOD** - see [simulate_load.py](#simulate_loadpy) |
 
 ## Index
@@ -70,7 +71,10 @@ From `backend/`:
 uv run python -m pytest -v --cov --cov-report=term-missing   # full suite
 uv run python -m pytest -m "not slow"                         # what CI effectively runs (no best.pt)
 uv run python -m pytest -m concurrency                        # just the concurrency tests
+uv run ruff check .                                           # lint (CI's lint.yml runs this on every PR)
 ```
+
+App lint, from `mobile/ML-Rock-Climbing-App/`: `npm run lint` (`eslint . --max-warnings=0`, whole app). Details in [Linting.md](Linting.md).
 
 ## pytest.yml
 

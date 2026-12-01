@@ -32,10 +32,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from wall_analysis import detection
 from accuracy_checks import fakewall
-from wall_analysis import scale
-from wall_analysis import volume
+from wall_analysis import detection, scale, volume
 
 #Go/no-go bars from the brief.
 BAR_STEEPNESS_DEG = 5.0
@@ -736,7 +734,7 @@ def experiment_focal(scenes: list[str]) -> None:
                     r = volume_row(sc, v, fit, rows)
                     f_steep.append(r["steep_med"])
                     f_h.append(r["h_err"])
-            s, fsum = summarise(orows), summarise(frows)
+            s = summarise(orows)
             print(f"  {100 * (fs - 1):+6.0f}% | {s['steep_med']:16.2f} {s['steep_p90']:5.2f} "
                   f"{s['steep_max']:5.2f} | {np.median(h_abs):9.2f} {np.median(h_rel):+7.1f}% | "
                   f"{s['facing_med']:10.2f} {s['bucket']:6.2f} | "
@@ -925,7 +923,7 @@ def experiment_gate(scenes: list[str], noise_px: float = 5.0) -> None:
     print("\n=== 10. Gate calibration: reprojection_norm ===")
     print(f"  A fit is 'unusable' when any matched face is more than {BAD_STEEP_DEG:g} deg out, or the")
     print(f"  height is more than {BAD_HEIGHT_CM:g} cm out, or it failed to produce every visible face.")
-    print(f"  Two populations: every full-path fit_volume result, and the same volumes fitted")
+    print("  Two populations: every full-path fit_volume result, and the same volumes fitted")
     print(f"  with the right correspondence and vertices wrong by {noise_px:g} px (realistic mask noise).")
     rows = []
     for name in scenes:

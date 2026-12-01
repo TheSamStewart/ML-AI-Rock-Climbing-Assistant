@@ -75,11 +75,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from wall_analysis import angle
-from wall_analysis import bolts
-from wall_analysis import detection
-from wall_analysis import scale
-from wall_analysis import volume
+from wall_analysis import angle, bolts, detection, scale, volume
 
 CAPTURES = Path(__file__).resolve().parents[1] / "field_captures"
 #Same go/no-go bars as eval_volume.py, so synthetic and real numbers compare.

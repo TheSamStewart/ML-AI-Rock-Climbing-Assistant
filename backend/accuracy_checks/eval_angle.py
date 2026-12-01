@@ -21,11 +21,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from wall_analysis import angle
-from wall_analysis import bolts
-from wall_analysis import detection
 from accuracy_checks import eval_scale
-from wall_analysis import scale
+from wall_analysis import angle, bolts, detection, scale
 
 PITCH_SCAN_DEG = range(-30, 61)
 #Walls with no outlines but a known start-to-end angle range, bottom to top.

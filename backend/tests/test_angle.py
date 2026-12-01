@@ -10,6 +10,7 @@ Frames
   for the wall normal facing the camera.
 """
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -288,8 +289,6 @@ def test_wall_angle_uses_the_down_vector_given():
 # (handover, slice 9 known issues). Bolts on synthetic walls seen through the
 # same pinhole camera as above; only the bolts' px positions and candidate
 # normals feed the vote, so a plain namespace stands in for scale.Lattice.
-
-from types import SimpleNamespace
 
 
 def _bolts(rows, cols, x0=300, x1=3700, y0=200, y1=2800):

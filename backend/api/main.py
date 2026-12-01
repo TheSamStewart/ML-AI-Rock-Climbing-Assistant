@@ -8,17 +8,18 @@ import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from wall_analysis import bolts
-from wall_analysis import detection
-from wall_analysis import scale as scale_module
+from celery.result import AsyncResult
 from fastapi import FastAPI, File, Form, Header, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from PIL import Image, ImageOps, UnidentifiedImageError
 from redis.exceptions import RedisError
-from coaching.worker import app as celery_app, analysis as analysis_task
-from celery.result import AsyncResult
+
 from api.redis_client import redis_client
+from coaching.worker import analysis as analysis_task
+from coaching.worker import app as celery_app
+from wall_analysis import bolts, detection
+from wall_analysis import scale as scale_module
 
 logger = logging.getLogger(__name__)
 
@@ -358,8 +359,9 @@ async def getAnalysis(task_id: str):
 #Not part of the normal flow and not used by the coaching AI. No auth, like the
 #rest of the API today; gate or remove before release (on the Fable list).
 
-from wall_analysis import volume_scan  # noqa: E402 - kept beside the only endpoint that uses it
 from pathlib import Path  # noqa: E402
+
+from wall_analysis import volume_scan  # noqa: E402 - kept beside the only endpoint that uses it
 
 SCANS_DIR = Path(__file__).resolve().parents[1] / "field_captures_scans"
 SCAN_MAX_UPLOADS = 20
