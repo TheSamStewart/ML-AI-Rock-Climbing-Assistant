@@ -748,12 +748,12 @@ async def test_slice_1_end_to_end_with_a_fake_model(client, enabled, mock_run_de
     # The first answer leaves hold 3 untyped ("unsure", as an older model
     # might); the retry pass types it, so every hold ends up with a type.
     first = {"holds": [
-        {"id": 0, "type": "jug", "type2": "none", "confidence": 0.9},
-        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8},
-        {"id": 2, "type": "volume", "type2": "none", "confidence": 0.7},
-        {"id": 3, "type": "unsure", "type2": "none", "confidence": 0.2},
+        {"id": 0, "facing": "up", "type": "jug", "type2": "none", "confidence": 0.9},
+        {"id": 1, "facing": "left", "type": "sloper", "type2": "pinch", "confidence": 0.8},
+        {"id": 2, "facing": "none", "type": "volume", "type2": "none", "confidence": 0.7},
+        {"id": 3, "facing": "down", "type": "unsure", "type2": "none", "confidence": 0.2},
     ]}
-    retry = {"holds": [{"id": 3, "type": "crimp", "type2": "none", "confidence": 0.4}]}
+    retry = {"holds": [{"id": 3, "facing": "right", "type": "crimp", "type2": "none", "confidence": 0.4}]}
     calls = []
 
     class Messages:
@@ -770,11 +770,12 @@ async def test_slice_1_end_to_end_with_a_fake_model(client, enabled, mock_run_de
 
     assert stored["status"] == "done", stored
     assert len(calls) == 2  # one sheet, retried once for hold 3
+    # Slice 2 orientation: each entry has a facing; hold 3's comes from the retry.
     assert stored["types"] == [
-        {"id": 0, "type": "jug", "type2": None, "confidence": 0.9, "source": "vlm"},
-        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "source": "vlm"},
-        {"id": 2, "type": "volume", "type2": None, "confidence": 0.7, "source": "vlm"},
-        {"id": 3, "type": "crimp", "type2": None, "confidence": 0.4, "source": "vlm"},
+        {"id": 0, "type": "jug", "type2": None, "confidence": 0.9, "facing": "up", "source": "vlm"},
+        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "facing": "left", "source": "vlm"},
+        {"id": 2, "type": "volume", "type2": None, "confidence": 0.7, "facing": "none", "source": "vlm"},
+        {"id": 3, "type": "crimp", "type2": None, "confidence": 0.4, "facing": "right", "source": "vlm"},
     ]
     assert stored["retried_sheets"] == 1
     assert stored["failed_sheets"] == 0
@@ -1708,3 +1709,165 @@ def test_docker_compose_api_service_has_the_hold_type_settings():
     # instead of falling back to 1.
     assert env["HOLD_TYPES_ENABLED"] == "${HOLD_TYPES_ENABLED-1}"
     assert "ANTHROPIC_API_KEY" in env
+
+
+# --- slice 2 orientation: the scale's angles_deg reaches classify --------------------
+# Spec, "Contracts (for the Tester): slice 2, orientation" (2026-12-01): /detect
+# starts run_hold_type_job(detection_id, image, detections, started_at, angles_deg),
+# angles_deg being the scale's "angles_deg" (None when the scale has none); the
+# job passes it on to classify as angles_deg.
+
+import math  # noqa: E402
+
+GRAVITY_14 = json.dumps([0.0, 9.81 * math.cos(math.radians(14)), -9.81 * math.sin(math.radians(14))])
+ANGLE_PREFIX = "Wall angle at each hold (degrees from vertical, + overhang, - slab):"
+
+
+def _lattice_bolts(image_size, s):
+    # Centred-square bolt lattice (as in test_main_angle.py), normalized dicts,
+    # so compute_scale finds a scale and angles on the 64x48 test photo.
+    w, h = image_size
+    pts = []
+    ys = [s / 2 + j * s for j in range(int((h - s / 2) // s) + 1)]
+    xs = [s / 2 + i * s for i in range(int((w - s / 2) // s) + 1)]
+    for y in ys:
+        for x in xs:
+            pts.append((x, y))
+            if x + s < w and y + s < h:
+                pts.append((x + s / 2, y + s / 2))
+    return [{"x": x / w, "y": y / h, "diameter": s / 8} for x, y in pts]
+
+
+@pytest.fixture
+def lattice_bolts():
+    with patch("api.main.bolts.detect_bolt_holes", return_value=_lattice_bolts((64, 48), 8.0)) as mock_detect:
+        yield mock_detect
+
+
+async def _post_detect_with_gravity(client, contents):
+    return await client.post(
+        "/detect", files={"photo": ("wall.jpg", contents, "image/jpeg")}, data={"gravity": GRAVITY_14}
+    )
+
+
+def _arg(mock, name, position, required=True):
+    # A call argument by keyword or position; (False, None) when not given.
+    args, kwargs = mock.call_args
+    if name in kwargs:
+        return kwargs[name]
+    if len(args) > position:
+        return args[position]
+    assert not required, f"{name} wasn't passed: {mock.call_args}"
+    return None
+
+
+async def test_detect_passes_the_scales_angles_deg_to_the_job(
+    client, enabled, mock_job, jpeg_bytes, mock_run_detection, lattice_bolts
+):
+    response = await _post_detect_with_gravity(client, jpeg_bytes)
+    await _let_background_tasks_run()
+
+    assert response.status_code == 200
+    angles = response.json()["scale"]["angles_deg"]
+    assert isinstance(angles, list) and any(a is not None for a in angles), angles
+    mock_job.assert_called_once()
+    assert _arg(mock_job, "angles_deg", 4) == angles
+
+
+async def test_detect_passes_no_angles_to_the_job_when_the_scale_has_none(
+    client, enabled, mock_job, jpeg_bytes, mock_run_detection, no_bolts
+):
+    response = await _post_detect_with_gravity(client, jpeg_bytes)
+    await _let_background_tasks_run()
+
+    assert response.status_code == 200
+    assert response.json()["scale"].get("angles_deg") is None
+    mock_job.assert_called_once()
+    assert _arg(mock_job, "angles_deg", 4, required=False) is None
+
+
+async def test_job_passes_angles_deg_on_to_classify(mock_redis_client, fake_client, sample_detections):
+    detection_id = "c1" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+    angles = [14.2, None, -3.0, 27.9]
+
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=_done(SAMPLE_TYPES))) as classify:
+        await api_main.run_hold_type_job(
+            detection_id, Image.new("RGB", (64, 48)), sample_detections, started_at=None, angles_deg=angles
+        )
+
+    classify.assert_awaited_once()
+    assert _arg(classify, "angles_deg", 4) == angles
+    assert _budget_passed(classify) == api_main.HOLD_TYPES_JOB_BUDGET_SECONDS  # unchanged
+
+
+async def test_job_without_angles_gives_classify_none(mock_redis_client, fake_client, sample_detections):
+    detection_id = "c2" * 16
+    await _seed_pending(mock_redis_client, detection_id)
+
+    with patch("wall_analysis.hold_type.classify", new=AsyncMock(return_value=_done(SAMPLE_TYPES))) as classify:
+        await api_main.run_hold_type_job(detection_id, Image.new("RGB", (64, 48)), sample_detections)
+
+    classify.assert_awaited_once()
+    assert _arg(classify, "angles_deg", 4, required=False) is None
+
+
+def _texts_outside_images(obj):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        if obj.get("type") == "image":
+            return
+        for v in obj.values():
+            yield from _texts_outside_images(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _texts_outside_images(v)
+
+
+def _angle_line_map(call):
+    # {id: "<signed angle>"} from the request's wall-angle line, or None.
+    lines = [
+        line[line.index(ANGLE_PREFIX):]
+        for s in _texts_outside_images(call.get("messages"))
+        for line in s.splitlines() if ANGLE_PREFIX in line
+    ]
+    if not lines:
+        return None
+    [line] = lines
+    out = {}
+    for part in line[len(ANGLE_PREFIX):].strip().split(", "):
+        m = re.fullmatch(r"(\d+): ([+-]\d+)", part)
+        assert m, f"{part!r} in {line!r}"
+        out[int(m.group(1))] = m.group(2)
+    return out
+
+
+async def test_detect_to_classify_request_carries_the_scales_wall_angles(
+    client, enabled, jpeg_bytes, mock_run_detection, lattice_bolts, mock_redis_client, sample_detections
+):
+    # Real run_hold_type_job and classify; only the Anthropic client is fake.
+    answer = {"holds": [
+        {"id": d["id"], "facing": "up", "type": "jug", "type2": "none", "confidence": 0.9} for d in sample_detections
+    ]}
+    calls = []
+
+    class Messages:
+        async def create(self, *args, **kwargs):
+            calls.append(kwargs)
+            return _fake_response(answer)
+
+    with patch("wall_analysis.hold_type.get_async_client", return_value=SimpleNamespace(messages=Messages())):
+        response = await _post_detect_with_gravity(client, jpeg_bytes)
+        detection_id = response.json()["detection_id"]
+        stored = await _wait_until_not_pending(mock_redis_client, f"hold_types:{detection_id}")
+
+    assert stored["status"] == "done", stored
+    angles = response.json()["scale"]["angles_deg"]
+    expected = {
+        d["id"]: f"{int(round(a)):+d}" for d, a in zip(sample_detections, angles) if a is not None
+    }
+    assert expected, "expected at least one numeric angle on the fake lattice"
+    [call] = calls
+    assert _angle_line_map(call) == expected
+    assert all(t["facing"] == "up" for t in stored["types"])

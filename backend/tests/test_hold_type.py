@@ -31,6 +31,9 @@ from wall_analysis import hold_type
 from wall_analysis.hold_type import HOLD_TYPES, MODEL, HoldTypeError, build_sheets, classify, parse_answer
 
 SPEC_TYPES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
+# Slice 2 orientation (2026-12-01): FACINGS, in this order.
+SPEC_FACINGS = ["up", "down", "left", "right", "none"]
+PER_HOLD = 70  # MAX_TOKENS_PER_HOLD (slice 2 orientation; it was 60)
 MAX_SIDE = 1568
 MAX_CROPS_PER_SHEET = 100
 CLASSIFIED = ("HOLD", "VOLUME")
@@ -185,6 +188,11 @@ def _type_for(id_, shift=0):
     return SPEC_TYPES[(id_ + shift) % 10]
 
 
+def _facing_for(id_, shift=0):
+    # Deterministic facing per id (slice 2 orientation), like _type_for.
+    return SPEC_FACINGS[(id_ + shift) % 5]
+
+
 def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None):
     # The fake model answers for every classified id in every call;
     # parse_answer must ignore ids that aren't in that call's sheet.
@@ -192,7 +200,8 @@ def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None)
     type_override = type_override or {}
     return {
         "holds": [
-            {"id": i, "type": type_override.get(i, _type_for(i, shift)), "type2": "none", "confidence": confidence}
+            {"id": i, "facing": _facing_for(i, shift), "type": type_override.get(i, _type_for(i, shift)),
+             "type2": "none", "confidence": confidence}
             for i in _classified_ids(dets) if i not in leave_out
         ]
     }
@@ -200,9 +209,13 @@ def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None)
 
 def _expected_types(dets, shift=0, confidence=0.8):
     return [
-        {"id": i, "type": _type_for(i, shift), "type2": None, "confidence": confidence, "source": "vlm"}
+        {"id": i, "type": _type_for(i, shift), "type2": None, "confidence": confidence,
+         "facing": _facing_for(i, shift), "source": "vlm"}
         for i in _classified_ids(dets)
     ]
+
+
+UNTYPED = {"type": None, "type2": None, "confidence": None, "facing": None, "source": "vlm"}
 
 
 def _ok_client(dets, delay=0.0):
@@ -324,7 +337,7 @@ def _assert_failed_sheets_are_untyped(result, image, dets, n_failed):
     assert [t["id"] for t in result["types"]] == _classified_ids(dets)
     for t in result["types"]:
         if t["id"] in unsure:
-            assert t == {"id": t["id"], "type": None, "type2": None, "confidence": None, "source": "vlm"}
+            assert t == {"id": t["id"], **UNTYPED}
         else:
             assert t == expected[t["id"]]
 
@@ -410,7 +423,7 @@ def test_hold_type_error_is_an_exception():
 
 def test_request_and_limit_constants():
     # Spec, "Slice 1 follow-ups" (2026-11-28/29): shorter limits, 16 slots.
-    assert hold_type.MAX_TOKENS_PER_HOLD == 60
+    assert hold_type.MAX_TOKENS_PER_HOLD == 70  # slice 2 orientation: it was 60
     assert hold_type.MAX_TOKENS_BASE == 200
     assert hold_type.SHEET_TIMEOUT_S == 10
     assert hold_type.REQUEST_TIMEOUT_S == 10
@@ -446,7 +459,8 @@ import json, sys
 import wall_analysis.hold_type_defs as defs
 print("DEFS_PROBE " + json.dumps({
     "loaded": {m: m in sys.modules for m in json.loads(sys.argv[1])},
-    "names": [n for n in ("HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME") if hasattr(defs, n)],
+    "names": [n for n in ("HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
+                          "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_DIAGONAL") if hasattr(defs, n)],
 }))
 """
 
@@ -462,7 +476,8 @@ def test_hold_type_defs_imports_nothing_heavy():
     probe = json.loads(line[len("DEFS_PROBE "):])
 
     assert probe["loaded"] == {m: False for m in HEAVY_MODULES}
-    assert probe["names"] == ["HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME"]
+    assert probe["names"] == ["HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
+                              "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_DIAGONAL"]
 
 
 def test_hold_type_reexports_the_same_objects_as_hold_type_defs():
@@ -471,6 +486,11 @@ def test_hold_type_reexports_the_same_objects_as_hold_type_defs():
     assert hold_type.HOLD_TYPES is hold_type_defs.HOLD_TYPES
     assert hold_type.HOLD_TYPE_DEFINITIONS is hold_type_defs.HOLD_TYPE_DEFINITIONS
     assert hold_type.MACRO_VS_VOLUME is hold_type_defs.MACRO_VS_VOLUME
+    # Slice 2 orientation.
+    assert hold_type.FACINGS is hold_type_defs.FACINGS
+    assert hold_type.FACING_DEFINITIONS is hold_type_defs.FACING_DEFINITIONS
+    assert hold_type.AS_MOUNTED is hold_type_defs.AS_MOUNTED
+    assert hold_type.FACING_DIAGONAL is hold_type_defs.FACING_DIAGONAL
 
 
 def test_hold_type_definitions_match_the_hold_types_table():
@@ -496,6 +516,106 @@ def test_macro_vs_volume_is_the_rule_from_hold_types_md():
 
     assert isinstance(hold_type.MACRO_VS_VOLUME, str)
     assert m.group(1) in hold_type.MACRO_VS_VOLUME, "word for word from docs/hold_types.md"
+
+
+# --- slice 2 orientation: facing in hold_type_defs, the prompt and the schema ------
+# Spec, "Contracts (for the Tester): slice 2, orientation" (2026-12-01).
+
+
+def _doc_text():
+    if not HOLD_TYPES_DOC.exists():
+        pytest.skip("docs/hold_types.md not available")
+    return HOLD_TYPES_DOC.read_text(encoding="utf-8")
+
+
+def _doc_rule(label):
+    # The text after a bold "**<label>:**" rule line in docs/hold_types.md.
+    m = re.search(rf"^\*\*{re.escape(label)}:\*\*\s*(.+?)\s*$", _doc_text(), re.MULTILINE)
+    assert m, f"docs/hold_types.md has no '{label}' rule"
+    return m.group(1)
+
+
+def _doc_facing_table():
+    # {facing: text} from the rows of the doc's Facing table, in doc order.
+    text = _doc_text()
+    m = re.search(r"^## Facing\s*$(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    assert m, "docs/hold_types.md has no '## Facing' section"
+    rows = {}
+    for line in m.group(1).splitlines():
+        row = re.match(r"^\|\s*([A-Za-z]+)\s*\|\s*(.+?)\s*\|\s*$", line)
+        if row and row.group(1).lower() in SPEC_FACINGS:
+            rows[row.group(1).lower()] = row.group(2)
+    return rows
+
+
+def test_facings_are_the_five_in_spec_order():
+    from wall_analysis import hold_type_defs
+
+    assert tuple(hold_type_defs.FACINGS) == ("up", "down", "left", "right", "none")
+
+
+def test_facing_definitions_match_the_facing_table_in_facings_order():
+    from wall_analysis import hold_type_defs
+
+    doc = _doc_facing_table()
+    assert list(doc) == SPEC_FACINGS, "the doc's Facing table has Up, Down, Left, Right, None"
+    assert list(hold_type_defs.FACING_DEFINITIONS) == list(hold_type_defs.FACINGS)
+    assert dict(hold_type_defs.FACING_DEFINITIONS) == doc
+
+
+@pytest.mark.parametrize("name, label", [("AS_MOUNTED", "As mounted"), ("FACING_DIAGONAL", "Diagonal")])
+def test_as_mounted_and_diagonal_rules_are_word_for_word_from_hold_types_md(name, label):
+    from wall_analysis import hold_type_defs
+
+    value = getattr(hold_type_defs, name)
+    assert isinstance(value, str)
+    assert _doc_rule(label) in value, f"{name}: word for word from docs/hold_types.md"
+
+
+def test_system_prompt_says_crops_are_upright_and_has_the_facing_rules():
+    prompt = hold_type.SYSTEM_PROMPT
+
+    assert isinstance(prompt, str)
+    assert "upright" in prompt.lower(), "the prompt says the crops are upright as on the wall"
+    assert hold_type.AS_MOUNTED in prompt
+    assert hold_type.FACING_DIAGONAL in prompt
+    for facing in SPEC_FACINGS:
+        assert hold_type.FACING_DEFINITIONS[facing] in prompt, facing
+
+
+def _hold_item_schema(schema):
+    # The schema object of one hold in the answer schema (properties has type
+    # and type2), including its "required" list.
+    found = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            props = o.get("properties")
+            if isinstance(props, dict) and "type" in props and "type2" in props:
+                found.append(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(schema)
+    assert len(found) == 1, "expected one hold object with type and type2 in the schema"
+    return found[0]
+
+
+def _assert_facing_in_schema(schema):
+    item = _hold_item_schema(schema)
+    props = item["properties"]
+    # Facing before type, so the model judges the orientation first.
+    assert list(props) == ["id", "facing", "type", "type2", "confidence"], list(props)
+    facing_enum = list(props["facing"]["enum"])
+    assert sorted(facing_enum) == sorted(SPEC_FACINGS) and len(facing_enum) == 5, facing_enum
+    assert "facing" in item.get("required", []), item.get("required")
+
+
+def test_answer_schema_has_a_required_facing_enum_before_type():
+    _assert_facing_in_schema(hold_type.ANSWER_SCHEMA)
 
 
 # --- build_sheets ----------------------------------------------------------------
@@ -604,22 +724,25 @@ def test_build_sheets_does_not_modify_the_photo():
 
 
 # --- parse_answer ------------------------------------------------------------------
+# Slice 2 orientation: every entry also has "facing" (a value in FACINGS, else
+# None, and always None when type is None).
 
 IDS = [3, 5, 8]
-ALL_NONE = {"type": None, "type2": None, "confidence": None}
+ALL_NONE = {"type": None, "type2": None, "confidence": None, "facing": None}
 
 
-def _hold(id_, type_="jug", type2="none", confidence=0.9):
-    return {"id": id_, "type": type_, "type2": type2, "confidence": confidence}
+def _hold(id_, type_="jug", type2="none", confidence=0.9, facing="up"):
+    return {"id": id_, "facing": facing, "type": type_, "type2": type2, "confidence": confidence}
 
 
 def test_parse_answer_valid_answer():
-    answer = {"holds": [_hold(3, "jug", "none", 0.9), _hold(5, "sloper", "pinch", 0.6), _hold(8, "crimp", "none", 0.75)]}
+    answer = {"holds": [_hold(3, "jug", "none", 0.9, "up"), _hold(5, "sloper", "pinch", 0.6, "left"),
+                        _hold(8, "crimp", "none", 0.75, "down")]}
 
     assert parse_answer(answer, IDS) == {
-        3: {"type": "jug", "type2": None, "confidence": 0.9},
-        5: {"type": "sloper", "type2": "pinch", "confidence": 0.6},
-        8: {"type": "crimp", "type2": None, "confidence": 0.75},
+        3: {"type": "jug", "type2": None, "confidence": 0.9, "facing": "up"},
+        5: {"type": "sloper", "type2": "pinch", "confidence": 0.6, "facing": "left"},
+        8: {"type": "crimp", "type2": None, "confidence": 0.75, "facing": "down"},
     }
 
 
@@ -641,14 +764,14 @@ def test_parse_answer_type_not_in_list_becomes_none(bad_type):
 def test_parse_answer_type2_not_in_list_becomes_none(bad_type2):
     result = parse_answer({"holds": [_hold(3, "sloper", bad_type2, 0.5)]}, [3])
 
-    assert result[3] == {"type": "sloper", "type2": None, "confidence": 0.5}
+    assert result[3] == {"type": "sloper", "type2": None, "confidence": 0.5, "facing": "up"}
 
 
 @pytest.mark.parametrize("type_", ["jug", "pinch", "volume"])
 def test_parse_answer_type2_equal_to_type_becomes_none(type_):
     result = parse_answer({"holds": [_hold(3, type_, type_, 0.5)]}, [3])
 
-    assert result[3] == {"type": type_, "type2": None, "confidence": 0.5}
+    assert result[3] == {"type": type_, "type2": None, "confidence": 0.5, "facing": "up"}
 
 
 @pytest.mark.parametrize(
@@ -656,16 +779,17 @@ def test_parse_answer_type2_equal_to_type_becomes_none(type_):
     [("unsure", "pinch"), ("banana", "jug"), (None, "sloper"), ("", "crimp"), ("unsure", "unsure"), ("unsure", "none")],
 )
 def test_parse_answer_any_type2_becomes_none_when_type_is_none(type_, type2):
-    # Spec (2026-11-28): any type2 becomes None when type is None.
-    result = parse_answer({"holds": [_hold(3, type_, type2, 0.4)]}, [3])
+    # Spec (2026-11-28): any type2 becomes None when type is None. Slice 2
+    # orientation: so does any facing.
+    result = parse_answer({"holds": [_hold(3, type_, type2, 0.4, "down")]}, [3])
 
-    assert result[3] == {"type": None, "type2": None, "confidence": 0.4}
+    assert result[3] == {"type": None, "type2": None, "confidence": 0.4, "facing": None}
 
 
 def test_parse_answer_type2_without_a_type_key_becomes_none():
-    result = parse_answer({"holds": [{"id": 3, "type2": "pinch", "confidence": 0.4}]}, [3])
+    result = parse_answer({"holds": [{"id": 3, "type2": "pinch", "confidence": 0.4, "facing": "left"}]}, [3])
 
-    assert result[3] == {"type": None, "type2": None, "confidence": 0.4}
+    assert result[3] == {"type": None, "type2": None, "confidence": 0.4, "facing": None}
 
 
 @pytest.mark.parametrize(
@@ -681,15 +805,15 @@ def test_parse_answer_confidence_clamped_to_0_1(raw, expected):
 
 @pytest.mark.parametrize("raw", ["high", None, [0.5], {"v": 0.5}])
 def test_parse_answer_non_number_confidence_becomes_none(raw):
-    result = parse_answer({"holds": [_hold(3, "jug", "none", raw)]}, [3])
+    result = parse_answer({"holds": [_hold(3, "jug", "none", raw, "right")]}, [3])
 
-    assert result[3] == {"type": "jug", "type2": None, "confidence": None}
+    assert result[3] == {"type": "jug", "type2": None, "confidence": None, "facing": "right"}
 
 
 def test_parse_answer_missing_ids_get_all_none():
-    result = parse_answer({"holds": [_hold(5, "pinch", "none", 0.7)]}, IDS)
+    result = parse_answer({"holds": [_hold(5, "pinch", "none", 0.7, "none")]}, IDS)
 
-    assert result == {3: ALL_NONE, 5: {"type": "pinch", "type2": None, "confidence": 0.7}, 8: ALL_NONE}
+    assert result == {3: ALL_NONE, 5: {"type": "pinch", "type2": None, "confidence": 0.7, "facing": "none"}, 8: ALL_NONE}
 
 
 def test_parse_answer_empty_holds_gives_all_none_for_every_id():
@@ -708,13 +832,14 @@ def test_parse_answer_ids_not_asked_for_are_ignored():
 
 
 def test_parse_answer_duplicate_id_first_one_counts():
-    answer = {"holds": [_hold(3, "jug", "none", 0.9), _hold(3, "crimp", "pinch", 0.2), _hold(5, "macro", "none", 0.4), _hold(5, "volume", "none", 0.8)]}
+    answer = {"holds": [_hold(3, "jug", "none", 0.9, "up"), _hold(3, "crimp", "pinch", 0.2, "down"),
+                        _hold(5, "macro", "none", 0.4, "none"), _hold(5, "volume", "none", 0.8, "left")]}
 
     result = parse_answer(answer, [3, 5])
 
     assert result == {
-        3: {"type": "jug", "type2": None, "confidence": 0.9},
-        5: {"type": "macro", "type2": None, "confidence": 0.4},
+        3: {"type": "jug", "type2": None, "confidence": 0.9, "facing": "up"},
+        5: {"type": "macro", "type2": None, "confidence": 0.4, "facing": "none"},
     }
 
 
@@ -728,11 +853,39 @@ def test_parse_answer_no_ids_gives_empty_dict():
     assert parse_answer({"holds": [_hold(3)]}, []) == {}
 
 
-def test_parse_answer_one_entry_per_id_with_exactly_three_keys():
+def test_parse_answer_one_entry_per_id_with_exactly_four_keys():
     result = parse_answer({"holds": [_hold(3), _hold(5, "pocket", "jib", 0.3)]}, IDS)
 
     assert list(sorted(result)) == sorted(IDS)
-    assert all(set(v) == {"type", "type2", "confidence"} for v in result.values())
+    assert all(set(v) == {"type", "type2", "confidence", "facing"} for v in result.values())
+
+
+@pytest.mark.parametrize("facing", SPEC_FACINGS)
+def test_parse_answer_accepts_every_facing(facing):
+    result = parse_answer({"holds": [_hold(3, "rail", "none", 0.6, facing)]}, [3])
+
+    assert result[3] == {"type": "rail", "type2": None, "confidence": 0.6, "facing": facing}
+
+
+@pytest.mark.parametrize("bad_facing", ["north", "", "Up", "UP", "sideways", "undercling", 1, None, ["up"]])
+def test_parse_answer_facing_not_in_facings_becomes_none_and_the_type_stands(bad_facing):
+    result = parse_answer({"holds": [_hold(3, "jug", "pinch", 0.7, bad_facing)]}, [3])
+
+    assert result[3] == {"type": "jug", "type2": "pinch", "confidence": 0.7, "facing": None}
+
+
+def test_parse_answer_missing_facing_becomes_none_and_the_type_stands():
+    answer = {"holds": [{"id": 3, "type": "sloper", "type2": "none", "confidence": 0.8}]}
+
+    assert parse_answer(answer, [3]) == {3: {"type": "sloper", "type2": None, "confidence": 0.8, "facing": None}}
+
+
+@pytest.mark.parametrize("facing", SPEC_FACINGS)
+def test_parse_answer_facing_is_none_whenever_type_is_none(facing):
+    result = parse_answer({"holds": [_hold(3, "unsure", "none", 0.3, facing)]}, [3])
+
+    assert result[3]["type"] is None
+    assert result[3]["facing"] is None
 
 
 # --- classify ---------------------------------------------------------------------
@@ -783,6 +936,10 @@ async def test_classify_request_settings_per_sheet():
         type2_enum = list(props["type2"]["enum"])
         assert sorted(type2_enum) == sorted(list(HOLD_TYPES) + ["none"]), type2_enum
         assert any(hold_type.MACRO_VS_VOLUME in s for s in _strings(call)), "the macro vs volume rule is in the prompt"
+        # Slice 2 orientation: facing (required, before type) and the facing rules.
+        _assert_facing_in_schema(fmt["schema"])
+        assert any(hold_type.AS_MOUNTED in s for s in _strings(call)), "the as-mounted rule is in the prompt"
+        assert any(hold_type.FACING_DIAGONAL in s for s in _strings(call)), "the diagonal rule is in the prompt"
         # max_tokens = MAX_TOKENS_PER_HOLD x ids asked for + MAX_TOKENS_BASE
         holds, rest = divmod(call["max_tokens"] - base, per_hold)
         assert rest == 0 and 1 <= holds <= MAX_CROPS_PER_SHEET, call["max_tokens"]
@@ -804,7 +961,7 @@ async def test_classify_first_pass_user_text_lists_every_id_on_its_sheet():
     asked = [_numbers_in_user_text(c) & set(ids) for c in client.messages.calls]
     assert sorted(sorted(a) for a in asked) == sorted(sorted(_field(s, "ids")) for s in sheets)
     for call, a in zip(client.messages.calls, asked):
-        assert call["max_tokens"] == 60 * len(a) + 200
+        assert call["max_tokens"] == PER_HOLD * len(a) + 200
 
 
 @pytest.mark.anyio
@@ -818,7 +975,7 @@ async def test_classify_max_tokens_for_a_single_sheet_of_5():
     await classify(image, dets, client)
 
     [call] = client.messages.calls
-    assert call["max_tokens"] == 60 * 5 + 200
+    assert call["max_tokens"] == PER_HOLD * 5 + 200
 
 
 @pytest.mark.anyio
@@ -921,18 +1078,19 @@ async def test_classify_untyped_hold_never_keeps_a_type2():
     # The fake gives the same answer to the retry, so ids 0 and 2 stay untyped.
     dets = _grid(3)
     answer = {"holds": [
-        {"id": 0, "type": "unsure", "type2": "pinch", "confidence": 0.3},
-        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8},
-        {"id": 2, "type": "banana", "type2": "jug", "confidence": 0.5},
+        {"id": 0, "facing": "up", "type": "unsure", "type2": "pinch", "confidence": 0.3},
+        {"id": 1, "facing": "left", "type": "sloper", "type2": "pinch", "confidence": 0.8},
+        {"id": 2, "facing": "down", "type": "banana", "type2": "jug", "confidence": 0.5},
     ]}
     client = FakeAsyncClient(lambda n, kw: _text_response(json.dumps(answer)))
 
     result = await classify(_photo(), dets, client)
 
+    # Slice 2 orientation: an untyped hold never keeps a facing either.
     assert result["types"] == [
-        {"id": 0, "type": None, "type2": None, "confidence": None, "source": "vlm"},
-        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "source": "vlm"},
-        {"id": 2, "type": None, "type2": None, "confidence": None, "source": "vlm"},
+        {"id": 0, **UNTYPED},
+        {"id": 1, "type": "sloper", "type2": "pinch", "confidence": 0.8, "facing": "left", "source": "vlm"},
+        {"id": 2, **UNTYPED},
     ]
     assert len(client.messages.calls) == 2  # the first pass, then one retry
     assert result["retried_sheets"] == 1
@@ -943,18 +1101,18 @@ async def test_classify_untyped_hold_never_keeps_a_type2():
 async def test_classify_hold_left_out_of_both_answers_stays_none():
     ids = _distinct_ids(5)
     dets = _grid(5, id_order=ids)
-    answer = {"holds": [{"id": ids[0], "type": "jug", "type2": "none", "confidence": 0.9}]}
+    answer = {"holds": [{"id": ids[0], "facing": "down", "type": "jug", "type2": "none", "confidence": 0.9}]}
     client = FakeAsyncClient(lambda n, kw: _text_response(json.dumps(answer)))
 
     result = await classify(_photo(), dets, client)
 
-    assert result["types"][0] == {"id": ids[0], "type": "jug", "type2": None, "confidence": 0.9, "source": "vlm"}
+    assert result["types"][0] == {"id": ids[0], "type": "jug", "type2": None, "confidence": 0.9, "facing": "down", "source": "vlm"}
     for t in result["types"][1:]:
-        assert t == {"id": t["id"], "type": None, "type2": None, "confidence": None, "source": "vlm"}
+        assert t == {"id": t["id"], **UNTYPED}
     assert len(client.messages.calls) == 2
     retry = client.messages.calls[1]
     assert _numbers_in_user_text(retry) & set(ids) == set(ids[1:]), "the retry lists only the untyped ids"
-    assert retry["max_tokens"] == 60 * 4 + 200
+    assert retry["max_tokens"] == PER_HOLD * 4 + 200
     assert result["failed_sheets"] == 1
 
 
@@ -1025,7 +1183,7 @@ async def test_classify_sheet_that_fails_first_is_retried_and_gets_its_types(fai
     [retry] = client.retry_calls  # same sheet image as its first call
     failed_sheet = _sheet_of(sheets, target)
     assert _numbers_in_user_text(retry) & set(ids) == failed_sheet, "every id of a failed sheet is untyped"
-    assert retry["max_tokens"] == 60 * len(failed_sheet) + 200
+    assert retry["max_tokens"] == PER_HOLD * len(failed_sheet) + 200
     json.dumps(result)
 
 
@@ -1122,7 +1280,8 @@ async def test_classify_id_left_out_is_retried_alone_and_first_pass_types_are_ke
     expected = _expected_types(dets)
     for t in expected:
         if t["id"] == target:
-            t.update(type=_type_for(target, 3), confidence=0.55)
+            # The retry's answer gives the target its type and its facing.
+            t.update(type=_type_for(target, 3), confidence=0.55, facing=_facing_for(target, 3))
     assert result["types"] == expected
     assert result["retried_sheets"] == 1
     assert result["failed_sheets"] == 0
@@ -1130,7 +1289,7 @@ async def test_classify_id_left_out_is_retried_alone_and_first_pass_types_are_ke
     asked = _numbers_in_user_text(retry) & set(ids)
     assert asked == {target}, "the retry lists only the untyped id"
     assert not asked & (sheet - {target})
-    assert retry["max_tokens"] == 60 * 1 + 200
+    assert retry["max_tokens"] == PER_HOLD * 1 + 200
 
 
 @pytest.mark.anyio
@@ -1153,7 +1312,7 @@ async def test_classify_type_not_in_the_list_is_retried(bad_type):
     assert result["failed_sheets"] == 0
     [retry] = client.retry_calls
     assert _numbers_in_user_text(retry) & set(ids) == bad
-    assert retry["max_tokens"] == 60 * 2 + 200
+    assert retry["max_tokens"] == PER_HOLD * 2 + 200
 
 
 @pytest.mark.anyio
@@ -1168,7 +1327,7 @@ async def test_classify_id_left_out_of_both_answers_is_none_and_the_rest_keep_th
     expected = _expected_types(dets)
     for t in expected:
         if t["id"] == target:
-            t.update(type=None, type2=None, confidence=None)
+            t.update(type=None, type2=None, confidence=None, facing=None)
     assert result["status"] == "done"
     assert result["types"] == expected
     assert result["retried_sheets"] == 1
@@ -2288,3 +2447,219 @@ async def test_classify_retry_warning_counts_only_the_holds_sent(monkeypatch, ca
     assert re.search(r"\bretry\b", m, re.I), m
     assert re.search(r"\b2\b", m), f"2 holds sent, not in {m!r}"
     assert not re.search(rf"\b{len(sheet)}\b", m), f"the whole sheet's count in {m!r}"
+
+
+# --- slice 2 orientation: facing and the wall angle in classify ----------------------
+# Spec, "Contracts (for the Tester): slice 2, orientation" (2026-12-01):
+# classify(image, detections, client, budget_s=None, angles_deg=None). angles_deg
+# is in detection order (as scale["angles_deg"]), each a number or None. When at
+# least one id in a request has a finite angle, its user text has the line
+# "Wall angle at each hold (degrees from vertical, + overhang, - slab): <id>: <angle>, ..."
+# for those ids only, each rounded to a signed whole number (+25, -5, +0).
+
+ANGLE_PREFIX = "Wall angle at each hold (degrees from vertical, + overhang, - slab):"
+
+
+def _angle_map(call):
+    """{id: "<signed angle>"} from the request's wall-angle line, or None when
+    it has none. Checks the line's format strictly."""
+    lines = [
+        line[line.index(ANGLE_PREFIX):]
+        for s in _strings_outside_images(call.get("messages"))
+        for line in s.splitlines()
+        if ANGLE_PREFIX in line
+    ]
+    if not lines:
+        return None
+    assert len(lines) == 1, f"more than one wall-angle line: {lines}"
+    rest = lines[0][len(ANGLE_PREFIX):].strip()
+    out = {}
+    for part in rest.split(", "):
+        m = re.fullmatch(r"(\d+): ([+-]\d+)", part)
+        assert m, f"{part!r} in {lines[0]!r} isn't '<id>: <signed angle>'"
+        id_ = int(m.group(1))
+        assert id_ not in out, f"id {id_} twice in {lines[0]!r}"
+        out[id_] = m.group(2)
+    return out
+
+
+def _signed(a):
+    return f"{int(round(a)):+d}"
+
+
+def _expected_angle_map(dets, angles, asked):
+    by_id = {d["id"]: a for d, a in zip(dets, angles)}
+    return {
+        i: _signed(by_id[i]) for i in asked
+        if isinstance(by_id[i], (int, float)) and math.isfinite(by_id[i])
+    }
+
+
+def _asked(call, ids):
+    return _numbers_in_user_text(call) & set(ids)
+
+
+@pytest.mark.anyio
+async def test_classify_sends_each_holds_wall_angle_in_detection_order():
+    # Ids aren't positions, and a BOLT sits among them, so the angles must be
+    # matched to holds by their place in the detection list.
+    ids = _distinct_ids(7, seed=21)
+    dets = _grid(7, classes=("HOLD", "VOLUME", "HOLD", "BOLT"), id_order=ids)
+    angles = [25.3, -5.2, None, 12.0, 0.4, float("nan"), -30.7]
+    image = _photo((2000, 1500))
+    if len(build_sheets(image, dets)) != 1:
+        pytest.skip("6 holds no longer fit on one sheet")
+    client = _ok_client(dets)
+
+    result = await classify(image, dets, client, angles_deg=angles)
+
+    [call] = client.messages.calls
+    # ids[3] is the BOLT (12.0): not classified, so not listed; ids[2] (None)
+    # and ids[5] (NaN) have no finite angle.
+    assert _angle_map(call) == {ids[0]: "+25", ids[1]: "-5", ids[4]: "+0", ids[6]: "-31"}
+    assert _asked(call, ids) == set(_classified_ids(dets)), "the ids are still listed as before"
+    assert result["types"] == _expected_types(dets)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("angle, text", [
+    (25.3, "+25"), (24.6, "+25"), (-5.2, "-5"), (-4.6, "-5"), (0.0, "+0"), (0.4, "+0"),
+    (-0.4, "+0"), (7, "+7"), (-12, "-12"), (89.9, "+90"),
+])
+async def test_classify_wall_angle_is_a_signed_whole_number(angle, text):
+    ids = _distinct_ids(2, seed=22)
+    dets = _grid(2, id_order=ids)
+    client = _ok_client(dets)
+
+    await classify(_photo((2000, 1500)), dets, client, angles_deg=[angle, None])
+
+    [call] = client.messages.calls
+    assert _angle_map(call) == {ids[0]: text}
+
+
+@pytest.mark.anyio
+async def test_classify_each_request_lists_only_its_own_holds_angles():
+    image, dets, ids, sheets = _retry_setup()
+    angles = [((k * 7) % 120) - 60 + 0.3 for k in range(len(dets))]
+    client = _ok_client(dets)
+
+    await classify(image, dets, client, angles_deg=angles)
+
+    calls = client.messages.calls
+    assert len(calls) == len(sheets)
+    for call in calls:
+        asked = _asked(call, ids)
+        assert _angle_map(call) == _expected_angle_map(dets, angles, asked)
+    assert sorted(sorted(_asked(c, ids)) for c in calls) == sorted(sorted(s) for s in sheets)
+
+
+@pytest.mark.anyio
+async def test_classify_request_with_no_finite_angle_for_its_holds_has_no_angle_line():
+    # Only one sheet's holds have angles: only its request gets the line.
+    image, dets, ids, sheets = _retry_setup()
+    target_sheet = _sheet_of(sheets, ids[37])
+    angles = [12.2 if d["id"] in target_sheet else None for d in dets]
+    client = _ok_client(dets)
+
+    await classify(image, dets, client, angles_deg=angles)
+
+    with_line = [c for c in client.messages.calls if _angle_map(c) is not None]
+    assert len(with_line) == 1
+    assert _asked(with_line[0], ids) == target_sheet
+    assert _angle_map(with_line[0]) == {i: "+12" for i in target_sheet}
+
+
+@pytest.mark.anyio
+async def test_classify_retry_request_lists_only_the_retried_holds_angles():
+    image, dets, ids, sheets = _retry_setup()
+    target = ids[37]
+    angles = [-8.3 for _ in dets]
+    first = _leave_out(dets, leave_out={target})
+
+    def plan(attempt, sheet_ids, asked):
+        return first if attempt == 1 and target in sheet_ids else None
+
+    client = SheetClient(plan, json.dumps(_answer_all(dets)), ids)
+
+    result = await classify(image, dets, client, angles_deg=angles)
+
+    [retry] = client.retry_calls
+    assert _asked(retry, ids) == {target}
+    assert _angle_map(retry) == {target: "-8"}
+    assert result["types"] == _expected_types(dets)
+
+
+_N_NO_ANGLE = 6  # _grid(6, classes=("HOLD", "VOLUME", "BOLT")): 4 classified
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("angles", [
+    pytest.param(None, id="None"),
+    pytest.param([None] * _N_NO_ANGLE, id="all-None"),
+    pytest.param([float("nan"), float("inf"), float("-inf"), None, float("nan"), None], id="none-finite"),
+    pytest.param([10.0] * (_N_NO_ANGLE - 1), id="one-short"),
+    pytest.param([10.0] * (_N_NO_ANGLE + 1), id="one-long"),
+    pytest.param([10.0] * 4, id="classified-count-not-detection-count"),
+    pytest.param([], id="empty"),
+])
+async def test_classify_without_usable_angles_sends_no_angle_line_and_is_not_an_error(angles):
+    dets = _grid(_N_NO_ANGLE, classes=("HOLD", "VOLUME", "BOLT"))
+    client = _ok_client(dets)
+
+    result = await classify(_photo((2000, 1500)), dets, client, angles_deg=angles)
+
+    assert client.messages.calls
+    for call in client.messages.calls:
+        assert _angle_map(call) is None
+        assert not any(ANGLE_PREFIX in s for s in _strings(call))
+    assert result["status"] == "done"
+    assert result["types"] == _expected_types(dets)
+
+
+@pytest.mark.anyio
+async def test_classify_without_angles_deg_sends_no_angle_line():
+    dets = _grid(_N_NO_ANGLE, classes=("HOLD", "VOLUME", "BOLT"))
+    client = _ok_client(dets)
+
+    await classify(_photo((2000, 1500)), dets, client)
+
+    assert all(_angle_map(c) is None for c in client.messages.calls)
+
+
+@pytest.mark.anyio
+async def test_classify_types_entries_have_exactly_the_spec_keys():
+    dets = _grid(12, classes=("HOLD", "VOLUME"))
+    client = _ok_client(dets)
+
+    result = await classify(_photo(), dets, client, angles_deg=[5.0] * 12)
+
+    assert result["types"]
+    for t in result["types"]:
+        assert set(t) == {"id", "type", "type2", "confidence", "facing", "source"}
+        assert t["facing"] in SPEC_FACINGS
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_facing", ["sideways", "", None, "missing"])
+async def test_classify_bad_or_missing_facing_keeps_the_type_and_is_not_retried(bad_facing):
+    image, dets, ids, sheets = _retry_setup()
+    bad = set(sorted(_sheet_of(sheets, ids[37]))[:3])
+    answer = _answer_all(dets)
+    for h in answer["holds"]:
+        if h["id"] in bad:
+            if bad_facing == "missing":
+                del h["facing"]
+            else:
+                h["facing"] = bad_facing
+    client = SheetClient(lambda attempt, sheet_ids, asked: None, json.dumps(answer), ids)
+
+    result = await classify(image, dets, client)
+
+    assert len(client.messages.calls) == len(sheets), "a bad facing isn't retried"
+    assert client.retry_calls == []
+    assert result["retried_sheets"] == 0 and result["failed_sheets"] == 0
+    expected = _expected_types(dets)
+    for t in expected:
+        if t["id"] in bad:
+            t["facing"] = None
+    assert result["types"] == expected

@@ -18,10 +18,28 @@ The hold types the app recognises, and how to tell them apart. It's used for lab
 | Other | Anything that isn't one of the types above (e.g. a feature with no clear grip type). |
 | ? (failed) | Classification failed, even after a retry (rare, e.g. an API outage). No type is shown. |
 
+**As mounted:** the type is the grip a hand would use on the hold as it's bolted to the wall, not the shape of the plastic. A pinch turned so it climbs like a jug is a jug, with pinch as the second type if it can still be pinched. Only a change of grip changes the type; a change of pull direction is the hold's facing (an upside-down jug is a jug facing down). Whether the route uses it as a foothold doesn't change its type.
+
 **Macro vs volume:** if you would grip it, it's a macro. If holds are bolted onto it and you climb on those, it's a volume.
 
 **Second type:** a hold that is genuinely two types (for example a sloping pinch) gets both: the main type first, the second as `type2`.
 
 **Low confidence:** every hold gets its most likely type, even when it's hard to tell from the photo. The classifier also gives a confidence (0–1), and a type below 0.5 is a guess, so coaching is told to treat it with care. There's no "unsure" answer.
 
-**Covered elsewhere, not types:** which way a hold faces (undercling, sidepull, gaston: #44); positive or incut (#45); size (#46); whether it's a foothold on this route (#47).
+## Facing
+
+Which way the hold's usable side faces, as mounted. You pull the opposite way.
+
+| Facing | How to identify it |
+|---|---|
+| Up | The usable side faces up: pulled down, the usual way. |
+| Down | The usable side faces down: an undercling, pulled up. |
+| Left | The usable side faces left: a sidepull or a gaston, depending on the hand. |
+| Right | The usable side faces right: a sidepull or a gaston, depending on the hand. |
+| None | No single direction: usable from several sides (most pinches, macros and volumes) or only stood on (jibs). |
+
+**Diagonal:** a hold that faces between two directions gets the nearer one.
+
+**Turned (labelling only):** tick it when the hold's type as mounted isn't the type its shape alone would suggest (for example a pinch turned so it climbs like a jug). The eval reports these holds separately.
+
+**Covered elsewhere, not types:** positive or incut (#45); size (#46); whether it's a foothold on this route (#47).

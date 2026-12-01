@@ -1,6 +1,8 @@
 """Tests for the dev-only labelling tool (#43 slice 2): only what protects the
 human's labels (trimmed by the human, 2026-11-29; the tool and these tests are
-removed in slice 6). Written from the spec's "Contracts: slice 2, labelling".
+removed in slice 6). Written from the spec's "Contracts: slice 2, labelling",
+with its "slice 2, orientation" changes (2026-12-01): each hold also has
+`facing` and `turned`, and a hold is done with a type AND a facing, or a flag.
 The server is driven over HTTP on 127.0.0.1 with a synthetic capture in
 tmp_path; the real field_captures folders are never touched.
 """
@@ -13,7 +15,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 from PIL import Image
 
-from accuracy_checks.label_hold_types import PASS_FILES, capture_folders, make_handler
+from accuracy_checks.label_hold_types import PASS_FILES, capture_folders, make_handler, validate_holds
 
 
 def _write_result(path, types):
@@ -146,7 +148,7 @@ def test_pass2_open_is_blind(env):
     assert f["prefilled"] is False
     assert set(f["holds"]) == {"0", "1", "4"}
     for entry in f["holds"].values():
-        assert entry == {"type": None, "type2": None, "flag": None, "prefill": None}
+        assert entry == {"type": None, "type2": None, "facing": None, "turned": False, "flag": None, "prefill": None}
     assert f["complete"] is False
     assert not _label_path(env, 1).exists()
 
@@ -158,20 +160,27 @@ def test_save_writes_the_file_and_complete_flips(env):
     assert status == 200
     assert body == {"done": 0, "total": 3, "complete": False}
 
+    # A type without a facing isn't done yet (slice 2 orientation).
     status, body = _save(env, {"0": {"type": "jug"}, "1": {"type": "volume"}}, pass_no=1)
+    assert status == 200
+    assert body == {"done": 0, "total": 3, "complete": False}
+
+    status, body = _save(env, {"0": {"type": "jug", "facing": "up"}, "1": {"type": "volume", "facing": "none"}}, pass_no=1)
     assert status == 200
     assert body == {"done": 2, "total": 3, "complete": False}
     assert _read_label(env, 1)["complete"] is False
 
     status, body = _save(env, {
-        "0": {"type": "crimp"}, "1": {"type": "volume"}, "4": {"flag": "unclear"},
+        "0": {"type": "crimp", "facing": "down", "turned": True}, "1": {"type": "volume", "facing": "none"},
+        "4": {"flag": "unclear"},
     }, pass_no=1)
     assert status == 200
     assert body == {"done": 3, "total": 3, "complete": True}
     f = _read_label(env, 1)
     assert f["complete"] is True
-    assert f["holds"]["0"] == {"type": "crimp", "type2": None, "flag": None, "prefill": "jug"}
-    assert f["holds"]["4"] == {"type": None, "type2": None, "flag": "unclear", "prefill": None}
+    assert f["holds"]["0"] == {"type": "crimp", "type2": None, "facing": "down", "turned": True, "flag": None, "prefill": "jug"}
+    assert f["holds"]["1"] == {"type": "volume", "type2": None, "facing": "none", "turned": False, "flag": None, "prefill": "volume"}
+    assert f["holds"]["4"] == {"type": None, "type2": None, "facing": None, "turned": False, "flag": "unclear", "prefill": None}
     # Header fields survive a save.
     assert f["capture"] == CAP and f["pass"] == 1 and f["prefilled"] is True
 
@@ -214,15 +223,80 @@ def test_saving_one_pass_never_changes_the_other(env):
 @pytest.mark.parametrize("pass_no", [1, 2])
 def test_reopening_resumes_from_the_file(env, pass_no):
     _open(env, pass_no=pass_no)
-    saved = {"0": {"type": "rail"}, "1": {"flag": "not_a_hold"}, "4": {"type": "pinch", "type2": "sloper"}}
+    saved = {"0": {"type": "rail", "facing": "left"}, "1": {"flag": "not_a_hold"},
+             "4": {"type": "pinch", "type2": "sloper", "facing": "none", "turned": True}}
     assert _save(env, saved, pass_no=pass_no)[0] == 200
     on_disk = _label_path(env, pass_no).read_bytes()
 
     payload = _open(env, pass_no=pass_no)
     holds = payload["file"]["holds"]
-    assert holds["0"]["type"] == "rail"
+    assert holds["0"]["type"] == "rail" and holds["0"]["facing"] == "left" and holds["0"]["turned"] is False
     assert holds["1"]["flag"] == "not_a_hold" and holds["1"]["type"] is None
     assert holds["4"]["type"] == "pinch" and holds["4"]["type2"] == "sloper"
+    assert holds["4"]["facing"] == "none" and holds["4"]["turned"] is True
     assert payload["file"]["complete"] is True
     # Reopening doesn't rewrite the file (pass 1 isn't re-prefilled).
     assert _label_path(env, pass_no).read_bytes() == on_disk
+
+
+# --- slice 2 orientation (2026-12-01): facing and turned ---------------------------
+# Kept to two tests, as the spec asks.
+
+
+def test_validate_holds_facing_and_turned_rules():
+    ids = [0, 1, 4]
+    assert validate_holds({0: {"type": "jug"}, "1": {"type": "rail", "facing": "left", "turned": True},
+                           "4": {"flag": "unclear", "turned": False}}, ids) == {
+        "0": {"type": "jug", "type2": None, "facing": None, "turned": False, "flag": None},
+        "1": {"type": "rail", "type2": None, "facing": "left", "turned": True, "flag": None},
+        "4": {"type": None, "type2": None, "facing": None, "turned": False, "flag": "unclear"},
+    }
+    for facing in ("up", "down", "left", "right", "none"):
+        assert validate_holds({"0": {"type": "sloper", "facing": facing}}, ids)["0"]["facing"] == facing
+
+    invalid = [
+        {"0": {"type": "jug", "facing": "north"}},                 # unknown facing
+        {"0": {"facing": "up"}},                                   # facing without a type
+        {"0": {"type": "jug", "facing": "up", "turned": "yes"}},   # turned not a boolean
+        {"0": {"type": "jug", "facing": "up", "turned": 1}},       # turned not a boolean
+        {"0": {"turned": True}},                                   # turned without a type
+        {"0": {"flag": "unclear", "facing": "up"}},                # flag with a facing
+        {"0": {"flag": "not_a_hold", "turned": True}},             # flag with turned
+    ]
+    for holds in invalid:
+        with pytest.raises(ValueError):
+            validate_holds(holds, ids)
+
+
+def test_older_file_without_facing_reopens_with_types_kept_and_not_done(env):
+    # Written before facing existed: no facing or turned keys, stored complete.
+    old = {
+        "capture": CAP, "pass": 1, "prefilled": True, "prefill_model": "claude-haiku-5-5",
+        "updated_at": "2026-11-29T12:00:00Z", "complete": True,
+        "holds": {
+            "0": {"type": "jug", "type2": None, "flag": None, "prefill": "jug"},
+            "1": {"type": None, "type2": None, "flag": "not_a_hold", "prefill": "volume"},
+            "4": {"type": "pinch", "type2": "sloper", "flag": None, "prefill": None},
+        },
+    }
+    _label_path(env, 1).write_text(json.dumps(old), encoding="utf-8")
+
+    holds = _open(env, pass_no=1)["file"]["holds"]
+    assert holds["0"]["type"] == "jug" and holds["0"].get("facing") is None
+    assert holds["1"]["flag"] == "not_a_hold"
+    assert holds["4"]["type"] == "pinch" and holds["4"]["type2"] == "sloper" and holds["4"].get("facing") is None
+
+    # Progress works complete out from the holds: only the flagged hold is done.
+    status, listing = _request(env, "GET", "/api/captures")
+    assert status == 200
+    [entry] = [c for c in listing["captures"] if c["name"] == CAP]
+    assert entry["pass1"] == {"done": 1, "total": 3, "complete": False}
+
+    # Adding the facings completes it; the types and the pre-fill are kept.
+    status, body = _save(env, {"0": {"type": "jug", "facing": "up"}, "1": {"flag": "not_a_hold"},
+                               "4": {"type": "pinch", "type2": "sloper", "facing": "none"}}, pass_no=1)
+    assert status == 200
+    assert body == {"done": 3, "total": 3, "complete": True}
+    f = _read_label(env, 1)
+    assert f["holds"]["0"] == {"type": "jug", "type2": None, "facing": "up", "turned": False, "flag": None, "prefill": "jug"}
+    assert f["holds"]["1"]["prefill"] == "volume"

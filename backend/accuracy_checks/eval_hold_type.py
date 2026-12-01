@@ -119,11 +119,13 @@ def _load_env_key() -> None:
             os.environ["ANTHROPIC_API_KEY"] = value
 
 
-def load(folder: Path) -> tuple[Image.Image, list[dict]]:
+def load(folder: Path) -> tuple[Image.Image, list[dict], list | None]:
+    """The photo, the detections /detect saw, and the scale's wall angle per
+    detection (what the API job passes to classify)."""
     capture = json.loads((folder / "capture.json").read_text())
     image = ImageOps.exif_transpose(Image.open(folder / capture["photo"]["file"]))
     image.load()
-    return image, capture["detections"]
+    return image, capture["detections"], (capture.get("scale") or {}).get("angles_deg")
 
 
 def _save_sheets(image: Image.Image, detections: list[dict], dest: Path) -> None:
@@ -156,14 +158,15 @@ def _crop_jpeg(image: Image.Image, det: dict) -> bytes:
     return buf.getvalue()
 
 
-async def _crop_call(client, model: str, batch: list[tuple[int, bytes]], slots: asyncio.Semaphore):
+async def _crop_call(client, model: str, batch: list[tuple[int, bytes]], slots: asyncio.Semaphore,
+                     angles: dict[int, float]):
     content = []
     for hold_id, jpeg in batch:
         content.append({"type": "text", "text": f"Hold id {hold_id}:"})
         content.append({"type": "image", "source": {
             "type": "base64", "media_type": "image/jpeg", "data": base64.standard_b64encode(jpeg).decode("ascii")}})
     ids = [i for i, _ in batch]
-    content.append({"type": "text", "text": f"Classify these holds. Ids: {ids}"})
+    content.append({"type": "text", "text": hold_type.request_text(ids, angles)})
     #Thinking off for speed and a like-for-like comparison: Haiku 5.5 takes
     #"disabled"; Sonnet 5.5 rejects that (400) and takes "between_tools".
     thinking = {"type": "between_tools"} if "sonnet" in model else {"type": "disabled"}
@@ -184,7 +187,7 @@ async def _crop_call(client, model: str, batch: list[tuple[int, bytes]], slots: 
 
 
 async def classify_crops(image: Image.Image, detections: list[dict], client, model: str,
-                         slots: asyncio.Semaphore) -> dict:
+                         slots: asyncio.Semaphore, angles_deg: list | None = None) -> dict:
     """Eval-only: like classify(), but each hold is its own CROP_PX image,
     CROPS_PER_CALL holds per call, with one retry for a failed call. No time
     budget: this measures accuracy, not latency. Same result shape."""
@@ -192,7 +195,8 @@ async def classify_crops(image: Image.Image, detections: list[dict], client, mod
     dets = [d for d in detections if d.get("class_name") in hold_type.CLASSIFIED_CLASSES]
     crops = await asyncio.to_thread(lambda: [(d["id"], _crop_jpeg(image, d)) for d in dets])
     batches = [crops[k:k + CROPS_PER_CALL] for k in range(0, len(crops), CROPS_PER_CALL)]
-    by_id = {d["id"]: {"type": None, "type2": None, "confidence": None} for d in dets}
+    angles = hold_type.angles_by_id(detections, angles_deg)
+    by_id = {d["id"]: {"type": None, "type2": None, "confidence": None, "facing": None} for d in dets}
     tokens = [0, 0]
     retried = failed = 0
 
@@ -200,7 +204,7 @@ async def classify_crops(image: Image.Image, detections: list[dict], client, mod
         nonlocal retried, failed
         for attempt in (1, 2):
             try:
-                parsed, t_in, t_out = await _crop_call(client, model, batch, slots)
+                parsed, t_in, t_out = await _crop_call(client, model, batch, slots, angles)
             except Exception as e:  #any failure: one retry, then its holds stay untyped
                 print(f"  crop call failed (attempt {attempt}, ids from {batch[0][0]}): {type(e).__name__}: {e}")
                 if attempt == 1:
@@ -231,11 +235,11 @@ async def _one(folder: Path, out: Path, client, budget_s: float | None, config: 
                slots: asyncio.Semaphore | None = None) -> dict | None:
     #Decoding (37-146 MB) and the sheets run in threads, as in the API, so a
     #burst doesn't stall the other photos' calls on the event loop.
-    image, detections = await asyncio.to_thread(load, folder)
+    image, detections, angles_deg = await asyncio.to_thread(load, folder)
     dest = out / folder.name
     if CONFIGS[config]["layout"] == "crops":
         dest.mkdir(parents=True, exist_ok=True)
-        result = await classify_crops(image, detections, client, CONFIGS[config]["model"], slots)
+        result = await classify_crops(image, detections, client, CONFIGS[config]["model"], slots, angles_deg)
         del image
         return _record(folder, dest, result)
     await asyncio.to_thread(_save_sheets, image, detections, dest)
@@ -244,7 +248,7 @@ async def _one(folder: Path, out: Path, client, budget_s: float | None, config: 
     photo = [image]
     del image
     try:
-        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget_s)
+        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget_s, angles_deg=angles_deg)
     except hold_type.HoldTypeError as e:
         print(f"{folder.name}: FAILED - {e}")
         return None

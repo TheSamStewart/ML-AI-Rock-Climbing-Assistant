@@ -227,6 +227,49 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
   - how often the human kept Haiku's pre-fill
   - where pass 2 exists: the score against the blind pass 2, the human's agreement between pass 1 and pass 2, and the model's accuracy against each pass on those captures (the anchoring check)
 
+### Contracts (for the Tester): slice 2, orientation
+Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
+
+**`wall_analysis/hold_type_defs.py`** (re-exported by `hold_type`), word for word from `docs/hold_types.md`:
+- `FACINGS = ("up", "down", "left", "right", "none")`, in that order.
+- `FACING_DEFINITIONS`: `{facing: text}`, the rows of the doc's Facing table (`Up`, `Down`, `Left`, `Right`, `None`), in `FACINGS` order.
+- `AS_MOUNTED`: the doc's **As mounted:** rule. `FACING_DIAGONAL`: the doc's **Diagonal:** rule.
+
+**`wall_analysis/hold_type.py`:**
+- `SYSTEM_PROMPT` says the crops are upright as on the wall, and contains `AS_MOUNTED`, each facing's definition and `FACING_DIAGONAL`.
+- `ANSWER_SCHEMA`: each hold has `facing`, an enum of `FACINGS`, and it's required. The properties are, in order, `id`, `facing`, `type`, `type2`, `confidence`, so the model gives the facing before the type.
+- `parse_answer`: each entry also has `"facing"`. It's a value in `FACINGS`, otherwise `None`, and always `None` when `type` is `None`. A bad or missing facing doesn't make a hold untyped: its type stands, and it isn't retried.
+- `classify(image, detections, client, budget_s=None, angles_deg=None)`:
+  - `angles_deg` is a list in detection order, as `scale["angles_deg"]`. Each item is a number or `None`.
+  - Each request's user text lists the ids, as before. When at least one of those ids has a finite angle, it adds the line `Wall angle at each hold (degrees from vertical, + overhang, - slab): <id>: <angle>, ...`, with each angle rounded to a signed whole number (`+25`, `-5`, `+0`), for those ids only.
+  - `angles_deg=None`, or a list whose length isn't the number of detections, sends no angle line and isn't an error.
+  - Each item in `types` is `{"id", "type", "type2", "confidence", "facing", "source"}`. A hold still untyped after the retry pass has `facing` `None`.
+- `MAX_TOKENS_PER_HOLD = 70` (it was 60).
+
+**`api/main.py`:** `/detect` starts `run_hold_type_job(detection_id, image, detections, started_at, angles_deg)`, where `angles_deg` is the scale's `"angles_deg"` (`None` when the scale has none). The job passes it on to `classify` as `angles_deg`.
+
+**`accuracy_checks/eval_hold_type.py`:** all three configs send the capture's `scale.angles_deg` from `capture.json`, in the same format. The crop configs ask for facing in the same way, through `hold_type.ANSWER_SCHEMA` and the same prompt.
+
+**`accuracy_checks/label_hold_types.py`** (changes to "slice 2, labelling"):
+- **The label file:** each hold is `{"type", "type2", "facing", "turned", "flag", "prefill"}`.
+  - `facing` is one of `FACINGS` or `null`, and `null` whenever `type` is.
+  - `turned` is `true` or `false` (default `false`), and `false` whenever `type` is `null`.
+- `validate_holds` returns `{"type", "type2", "facing", "turned", "flag"}` per id:
+  - A missing `facing` gives `null`, and a missing `turned` gives `false`.
+  - It also raises `ValueError` for: an unknown facing; a facing without a type; a `turned` that isn't a boolean; `turned` true without a type; a flag together with a facing or `turned` true.
+- **Done:** a hold is done when it has a type **and** a facing, or a flag. `complete` and the progress `done` count use this rule. Progress works `complete` out from the holds, not from the file's stored `complete`.
+- **Older files** (written before facing existed, with no `facing` or `turned` keys) open with their types kept. Their holds count as not done until they get a facing.
+- **Pre-fill:** pass 1 pre-fills the type only. `facing` and `turned` are never pre-filled.
+- `GET /api/capture/<name>` also returns `"facings"`, `"facing_definitions"`, `"as_mounted"` and `"facing_diagonal"`.
+- **Tests:** keep to 1–2 new tests (the human trimmed this file's tests to what protects the labels).
+
+**Answers to the Tester's questions** (agent's choices, 2026-12-01):
+- **Angles are rounded with Python's `round`,** so .5 goes to the even number (2.5 → `+2`). A value that rounds to zero is `+0`.
+- **`"turned": null` is not a boolean,** so it raises `ValueError`. Only a missing key defaults to `false`. The page always sends `true` or `false`.
+- **`GET /api/capture` returns an older file's holds as stored,** with no `facing` or `turned` keys added. The page treats them as missing.
+- **The facing enum's order in `ANSWER_SCHEMA` doesn't matter;** only the property order does.
+- **Facing in `/analysis` and the worker** gets its contract when it's built, later in slice 2. The end-to-end test is updated then.
+
 ## Acceptance criteria
 1. **Every hold gets a type.** Each `HOLD` and `VOLUME` detection on a photo gets a type, in the first pass within **5 s** (p90) of `/detect` returning (human, 2026-11-28). The retry pass, when it's needed, adds at most `RETRY_TIMEOUT_S` (6 s).
 2. **Types reach coaching.** The picked holds' types are in the worker payload and the prompt. `COACHING_OUTPUT_SCHEMA` and `api/getClimbAnalysis.tsx` stay in sync.
@@ -379,3 +422,13 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - **The classifier sees the hold as on the wall:** crops stay unrotated (they already are; `/detect` applies the EXIF rotation), the prompt says so, and the wall angle is passed. Phone roll isn't corrected; only use the app's gravity reading for it if the eval shows facing errors on tilted photos.
   - **Facing data is done in #43, in the same call and label pass** (agent's pick, accepted with the plan), because re-labelling later is the expensive part. #44 keeps the facing accuracy target and how coaching uses it.
   - **For Plan 4b (slices 3–4):** the public datasets are labelled by shape and have no facing, so they're only a head start. No large-rotation augmentation (it would teach that orientation doesn't matter), and a horizontal flip must swap `left` and `right`. Fine-tune on our labels. If the local model still gets turned holds wrong, Haiku handles those.
+- **Slice 2 orientation: how** (2026-12-01; the human said "go" to the plan, and the technical choices were the agent's, per CLAUDE.md "How to work with me"):
+  - **Order:** the labeller and the classifier first, then the human labels, then `/analysis`, the worker and the scoring are built while the human labels.
+  - **The type pre-fill is refreshed:** Haiku is re-run on the 15 captures with the new prompt (about 1.5p), so pass 1's type suggestions follow "as mounted". Label files already created keep the pre-fill they were made with.
+  - **Facing is never pre-filled,** so facing accuracy isn't inflated by the human confirming Haiku's guesses.
+  - **A typed hold needs a facing to count as done** (`none` is an answer).
+  - **Keys:** W/A/S/D = up/left/down/right, O = none, T = turned. A hold moves on once it has both a type and a facing, in either order.
+  - **Facing comes before type in the answer schema,** so the model judges the orientation first (the human's pipeline: facing, then type).
+  - **The wall angle goes in the request text,** per hold, not drawn on the sheet. It's read from the scale `/detect` already works out.
+  - **Facing has no confidence of its own:** the hold's `type_low_confidence` already tells coaching to hedge.
+  - **CLAUDE.md asks for notable decisions in `DECISIONS.md`,** but its product rules keep `docs/decisions.md` closed until the issue is done. They're recorded here, and copied over in slice 6.

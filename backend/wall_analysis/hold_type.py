@@ -8,7 +8,8 @@ per sheet, run in parallel).
 The type list and the one-line identifications are in hold_type_defs.py
 (docs/hold_types.md, word for word).
 
-Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 1".
+Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 1" and
+"Contracts: slice 2, orientation".
 """
 
 import asyncio
@@ -25,7 +26,9 @@ import anthropic
 from PIL import Image, ImageDraw, ImageFont
 
 #The types and their definitions (docs/hold_types.md), re-exported here.
-from wall_analysis.hold_type_defs import HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME  # noqa: F401
+from wall_analysis.hold_type_defs import (  # noqa: F401
+    AS_MOUNTED, FACING_DEFINITIONS, FACING_DIAGONAL, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME,
+)
 
 MODEL = "claude-haiku-5-5"
 
@@ -54,9 +57,10 @@ OUTLINE_RGB = (255, 0, 255)
 BACKGROUND_RGB = (40, 40, 40)
 JPEG_QUALITY = 85
 
-#Output budget per sheet. An answer is about 28 tokens per hold (measured);
-#the cap stops a runaway answer being billed far past that.
-MAX_TOKENS_PER_HOLD = 60
+#Output budget per sheet. An answer was about 28 tokens per hold (measured)
+#before facing added a few more; the cap stops a runaway answer being billed
+#far past that.
+MAX_TOKENS_PER_HOLD = 70
 MAX_TOKENS_BASE = 200
 
 #Time limits. Calls normally take 2-4 s (spec AC 1: 5 s target). The SDK
@@ -96,11 +100,18 @@ SYSTEM_PROMPT = (
     "You classify climbing holds on an indoor bouldering wall.\n\n"
     "You are shown a contact sheet: a grid of close-up crops, one per detected hold. "
     "Each crop has its id in the top-left corner and the hold's detected outline drawn in magenta. "
-    "Classify the hold inside the outline, not its neighbours.\n\n"
+    "Classify the hold inside the outline, not its neighbours. "
+    "The crops are upright, as the holds sit on the wall: up in a crop is up on the wall. "
+    "When the wall angle at a hold is given, take it into account.\n\n"
+    "Facing (which way the hold's usable side faces, as mounted):\n"
+    + "\n".join(f"- {name}: {text}" for name, text in FACING_DEFINITIONS.items())
+    + f"\nDiagonal: {FACING_DIAGONAL}\n\n"
     "Hold types (pick the best one for each hold):\n"
     + "\n".join(f"- {name}: {text}" for name, text in HOLD_TYPE_DEFINITIONS.items())
-    + f"\n\nMacro vs volume: {MACRO_VS_VOLUME}\n\n"
-    "For each hold give: type (one of the types above; always give your best guess, even when it's hard to tell - "
+    + f"\n\nAs mounted: {AS_MOUNTED}\n\n"
+    f"Macro vs volume: {MACRO_VS_VOLUME}\n\n"
+    "For each hold give: facing (one of the facings above), "
+    "type (one of the types above; always give your best guess, even when it's hard to tell - "
     "use \"other\" only for a hold that really isn't one of the other types, not for one that's just hard to tell), "
     "type2 (a second type when the hold is genuinely both, e.g. a sloping pinch, otherwise \"none\"), "
     "and confidence (0 to 1, how likely your type is right; use a low confidence when you're guessing). "
@@ -116,12 +127,14 @@ ANSWER_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "id": {"type": "integer"},
+                    #Before the type, so the orientation is judged first.
+                    "facing": {"type": "string", "enum": list(FACINGS)},
                     #No "unsure": every hold gets a best guess (spec, 2026-11-28).
                     "type": {"type": "string", "enum": list(HOLD_TYPES)},
                     "type2": {"type": "string", "enum": [*HOLD_TYPES, "none"]},
                     "confidence": {"type": "number"},
                 },
-                "required": ["id", "type", "type2", "confidence"],
+                "required": ["id", "facing", "type", "type2", "confidence"],
                 "additionalProperties": False,
             },
         },
@@ -282,7 +295,7 @@ def _confidence(value) -> float | None:
 
 
 def parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]:
-    """One sheet's answer -> {id: {type, type2, confidence}} for every id in
+    """One sheet's answer -> {id: {type, type2, confidence, facing}} for every id in
     `ids`. Unknown types (e.g. "unsure", which the schema no longer allows; kept as a defensive path) become None; ids the model
     skipped get all None; ids not on the sheet are ignored; the first answer
     for a repeated id wins."""
@@ -300,12 +313,35 @@ def parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]:
         t2 = item.get("type2")
         #A second type only makes sense alongside a first one.
         t2 = t2 if t is not None and t2 in HOLD_TYPES and t2 != t else None
-        found[hold_id] = {"type": t, "type2": t2, "confidence": _confidence(item.get("confidence"))}
-    empty = {"type": None, "type2": None, "confidence": None}
+        facing = item.get("facing") if t is not None and item.get("facing") in FACINGS else None
+        found[hold_id] = {"type": t, "type2": t2, "confidence": _confidence(item.get("confidence")), "facing": facing}
+    empty = {"type": None, "type2": None, "confidence": None, "facing": None}
     return {i: found.get(i, dict(empty)) for i in ids}
 
 
-async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float) -> tuple[dict[int, dict], int, int]:
+def request_text(ids: list[int], angles: dict[int, float]) -> str:
+    """The user text for one call: the ids, plus the wall angle at each of
+    them that has one (degrees from vertical, + overhang / - slab)."""
+    text = f"Classify these holds. Ids: {ids}"
+    known = [f"{i}: {round(angles[i]):+d}" for i in ids if i in angles]
+    if known:
+        text += "\nWall angle at each hold (degrees from vertical, + overhang, - slab): " + ", ".join(known)
+    return text
+
+
+def angles_by_id(detections: list[dict], angles_deg: list | None) -> dict[int, float]:
+    """{id: angle} for the detections with a finite angle. `angles_deg` is in
+    detection order (scale["angles_deg"]); a list that doesn't line up gives {}."""
+    if not isinstance(angles_deg, list) or len(angles_deg) != len(detections):
+        return {}
+    return {
+        d["id"]: float(a) for d, a in zip(detections, angles_deg)
+        if isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a)
+    }
+
+
+async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float,
+                          angles: dict[int, float]) -> tuple[dict[int, dict], int, int]:
     """One call for `ids` (some or all of the sheet's holds) and its answer.
     Any failure is raised as HoldTypeError. `deadline` is the event-loop
     time by which the call must be done."""
@@ -314,7 +350,7 @@ async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float)
             left = deadline - asyncio.get_running_loop().time()
             if left < MIN_CALL_SECONDS:
                 raise HoldTypeError(f"hold type sheet got a call slot with only {max(left, 0):.1f} s left; not sent")
-            response = await _request(client, sheet, ids, timeout=min(REQUEST_TIMEOUT_S, left))
+            response = await _request(client, sheet, ids, angles, timeout=min(REQUEST_TIMEOUT_S, left))
         if response.stop_reason == "refusal":
             raise HoldTypeError("hold type call was refused")
         if response.stop_reason == "max_tokens":
@@ -335,7 +371,7 @@ async def _classify_sheet(client, sheet: Sheet, ids: list[int], deadline: float)
         raise _api_error(e) from e
 
 
-async def _request(client, sheet: Sheet, ids: list[int], timeout: float):
+async def _request(client, sheet: Sheet, ids: list[int], angles: dict[int, float], timeout: float):
     return await client.messages.create(
         model=MODEL,
         max_tokens=MAX_TOKENS_PER_HOLD * len(ids) + MAX_TOKENS_BASE,
@@ -358,14 +394,15 @@ async def _request(client, sheet: Sheet, ids: list[int], timeout: float):
                         "data": base64.standard_b64encode(sheet.jpeg).decode("ascii"),
                     },
                 },
-                {"type": "text", "text": f"Classify these holds on this sheet. Ids: {ids}"},
+                {"type": "text", "text": request_text(ids, angles)},
             ],
         }],
         timeout=timeout,
     )
 
 
-async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float, pause_s: float = 0.0):
+async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float, pause_s: float = 0.0,
+                         angles: dict[int, float] | None = None):
     """A call's result, or the HoldTypeError it failed with (time limit included).
     `budget_s` counts from now and includes `pause_s` (a wait before the call,
     for a retry after overload) and waiting for a call slot."""
@@ -375,7 +412,7 @@ async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float,
         if pause_s > 0:
             await asyncio.sleep(pause_s)
         left = max(0.0, deadline - loop.time())
-        return await asyncio.wait_for(_classify_sheet(client, sheet, ids, deadline), left)
+        return await asyncio.wait_for(_classify_sheet(client, sheet, ids, deadline, angles or {}), left)
     except HoldTypeError as e:
         return e
     except TimeoutError:
@@ -386,11 +423,13 @@ async def _sheet_or_error(client, sheet: Sheet, ids: list[int], budget_s: float,
 
 async def _run_pass(
     client, jobs: list[tuple[Sheet, list[int], float]], budget_s: float, by_id: dict[int, dict], pass_name: str,
+    angles: dict[int, float],
 ) -> tuple[int, int, list[HoldTypeError | None]]:
     """Send each (sheet, ids, pause_s) in parallel and fill `by_id` with the
     types that came back. Returns the tokens used (input, output) and each
     job's error (None if its call succeeded), in job order."""
-    results = await asyncio.gather(*(_sheet_or_error(client, sh, ids, budget_s, pause) for sh, ids, pause in jobs))
+    results = await asyncio.gather(
+        *(_sheet_or_error(client, sh, ids, budget_s, pause, angles) for sh, ids, pause in jobs))
     tokens_in = tokens_out = 0
     errors: list[HoldTypeError | None] = []
     for (sheet, ids, _), result in zip(jobs, results):
@@ -412,7 +451,8 @@ def _untyped(sheet: Sheet, by_id: dict[int, dict]) -> list[int]:
     return [i for i in sheet.ids if by_id.get(i, {}).get("type") is None]
 
 
-async def classify(image: Image.Image, detections: list[dict], client, budget_s: float | None = None) -> dict:
+async def classify(image: Image.Image, detections: list[dict], client, budget_s: float | None = None,
+                   angles_deg: list | None = None) -> dict:
     """Classify every HOLD / VOLUME detection: a first pass over every sheet,
     then one retry pass for the sheets with holds still untyped (a failed or
     late call, an id left out). Holds untyped after both get None; raises
@@ -421,7 +461,10 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
     `budget_s`, if given, bounds the whole call from now - building the sheets
     included - so the result is ready before /analysis stops waiting: each
     pass gets the smaller of its own limit and what's left, and the retry
-    pass is skipped when less than MIN_CALL_SECONDS is left."""
+    pass is skipped when less than MIN_CALL_SECONDS is left.
+
+    `angles_deg` (scale["angles_deg"], in detection order) adds the wall angle
+    at each hold to the request text."""
     started = time.perf_counter()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget_s if budget_s is not None else None
@@ -434,7 +477,8 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
     #hold it through the network calls. The caller drops its own reference.
     del image
 
-    empty = {"type": None, "type2": None, "confidence": None}
+    angles = angles_by_id(detections, angles_deg)
+    empty = {"type": None, "type2": None, "confidence": None, "facing": None}
     by_id: dict[int, dict] = {i: dict(empty) for sh in sheets for i in sh.ids}
     first = _budget(SHEET_TIMEOUT_S)
     if by_id and first <= 0:
@@ -444,7 +488,7 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
             f"of {budget_s:g} s); no calls made"
         )
     input_tokens, output_tokens, first_errors = await _run_pass(
-        client, [(sh, sh.ids, 0.0) for sh in sheets], first, by_id, "first")
+        client, [(sh, sh.ids, 0.0) for sh in sheets], first, by_id, "first", angles)
 
     retry_budget = _budget(RETRY_TIMEOUT_S)
     retry = []
@@ -462,12 +506,12 @@ async def classify(image: Image.Image, detections: list[dict], client, budget_s:
     if retry and retry_budget < MIN_CALL_SECONDS:
         retry = []
     if retry:
-        t_in, t_out, _ = await _run_pass(client, retry, retry_budget, by_id, "retry")
+        t_in, t_out, _ = await _run_pass(client, retry, retry_budget, by_id, "retry", angles)
         input_tokens += t_in
         output_tokens += t_out
 
-    #Still untyped (e.g. a type not in the list, twice): no type2 or
-    #confidence either, so nothing hints at a type that wasn't given.
+    #Still untyped (e.g. a type not in the list, twice): no type2,
+    #confidence or facing either, so nothing hints at a type that wasn't given.
     for i, v in by_id.items():
         if v["type"] is None:
             by_id[i] = dict(empty)

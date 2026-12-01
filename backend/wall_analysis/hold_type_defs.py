@@ -2,9 +2,9 @@
 
 Kept apart from hold_type.py, which imports PIL and the Anthropic SDK, so the
 coaching worker can use the definitions alone. The backend container only
-mounts backend/, so the doc's text lives here as well. CLAUDE.md: any change
-to hold classification updates docs/hold_types.md in the same change (the
-tests check the two match).
+mounts backend/, so the doc's text lives here as well. Any change to hold
+classification updates docs/hold_types.md in the same change (spec
+Decisions; the tests check the two match).
 """
 
 #Order matters only for display; mirrors docs/hold_types.md.
@@ -28,3 +28,23 @@ HOLD_TYPE_DEFINITIONS = {
 MACRO_VS_VOLUME = (
     "if you would grip it, it's a macro. If holds are bolted onto it and you climb on those, it's a volume."
 )
+
+AS_MOUNTED = (
+    "the type is the grip a hand would use on the hold as it's bolted to the wall, not the shape of the plastic. "
+    "A pinch turned so it climbs like a jug is a jug, with pinch as the second type if it can still be pinched. "
+    "Only a change of grip changes the type; a change of pull direction is the hold's facing (an upside-down jug "
+    "is a jug facing down). Whether the route uses it as a foothold doesn't change its type."
+)
+
+#Which way the usable side faces (spec Decisions, "Type as mounted, then facing").
+FACINGS = ("up", "down", "left", "right", "none")
+
+FACING_DEFINITIONS = {
+    "up": "The usable side faces up: pulled down, the usual way.",
+    "down": "The usable side faces down: an undercling, pulled up.",
+    "left": "The usable side faces left: a sidepull or a gaston, depending on the hand.",
+    "right": "The usable side faces right: a sidepull or a gaston, depending on the hand.",
+    "none": "No single direction: usable from several sides (most pinches, macros and volumes) or only stood on (jibs).",
+}
+
+FACING_DIAGONAL = "a hold that faces between two directions gets the nearer one."

@@ -8,6 +8,10 @@ Two passes (see the issue spec, "Contracts: slice 2, labelling"):
   pass 2  blind (no Haiku answers shown), a few days later, on ~3 captures.
           Writes field_captures/<capture>/hold_types_2.json
 
+Each hold gets a type as mounted and a facing (docs/hold_types.md), plus a
+"turned" tick when its type as mounted isn't what its shape suggests. Facing
+is never pre-filled.
+
 Every answer is saved straight away, so you can close the page and carry on
 later. The server listens on 127.0.0.1 only and uses no extra packages.
 
@@ -36,7 +40,9 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageDraw, ImageOps
 
-from wall_analysis.hold_type_defs import HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME
+from wall_analysis.hold_type_defs import (
+    AS_MOUNTED, FACING_DEFINITIONS, FACING_DIAGONAL, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURES = ROOT / "backend" / "field_captures"
@@ -72,11 +78,11 @@ def label_ids(detections: list[dict]) -> list[int]:
 
 
 def _empty_hold() -> dict:
-    return {"type": None, "type2": None, "flag": None}
+    return {"type": None, "type2": None, "facing": None, "turned": False, "flag": None}
 
 
 def validate_holds(holds: dict, ids: list[int]) -> dict:
-    """Normalise the page's answers to {"<id>": {"type", "type2", "flag"}} for
+    """Normalise the page's answers to {"<id>": {"type", "type2", "facing", "turned", "flag"}} for
     every id in `ids`. Missing ids come back unlabelled. Raises ValueError on
     anything the label file mustn't hold."""
     if not isinstance(holds, dict):
@@ -94,6 +100,7 @@ def validate_holds(holds: dict, ids: list[int]) -> dict:
         if not isinstance(raw, dict):
             raise ValueError(f"hold {i}: must be an object")
         t, t2, flag = raw.get("type"), raw.get("type2"), raw.get("flag")
+        facing, turned = raw.get("facing"), raw.get("turned", False)
         if t is not None and t not in HOLD_TYPES:
             raise ValueError(f"hold {i}: unknown type {t!r}")
         if t2 is not None:
@@ -103,17 +110,32 @@ def validate_holds(holds: dict, ids: list[int]) -> dict:
                 raise ValueError(f"hold {i}: type2 without a type")
             if t2 == t:
                 raise ValueError(f"hold {i}: type2 equals type")
+        if facing is not None:
+            if facing not in FACINGS:
+                raise ValueError(f"hold {i}: unknown facing {facing!r}")
+            if t is None:
+                raise ValueError(f"hold {i}: facing without a type")
+        if not isinstance(turned, bool):
+            raise ValueError(f"hold {i}: turned must be true or false")
+        if turned and t is None:
+            raise ValueError(f"hold {i}: turned without a type")
         if flag is not None:
             if flag not in FLAGS:
                 raise ValueError(f"hold {i}: unknown flag {flag!r}")
-            if t is not None:
-                raise ValueError(f"hold {i}: a flagged hold can't have a type")
-        out[str(i)] = {"type": t, "type2": t2, "flag": flag}
+            if t is not None or facing is not None or turned:
+                raise ValueError(f"hold {i}: a flagged hold can't have a type, facing or turned")
+        out[str(i)] = {"type": t, "type2": t2, "facing": facing, "turned": turned, "flag": flag}
     return out
 
 
+def _done(h: dict) -> bool:
+    """A type and a facing, or a flag. Holds from files written before facing
+    existed have no facing, so they aren't done until they get one."""
+    return (h.get("type") is not None and h.get("facing") is not None) or h.get("flag") is not None
+
+
 def is_complete(holds: dict) -> bool:
-    return all(h["type"] is not None or h["flag"] is not None for h in holds.values())
+    return all(_done(h) for h in holds.values())
 
 
 def load_prefill(result_path: Path, ids: list[int]) -> dict[int, str | None]:
@@ -206,8 +228,10 @@ def progress(folder: Path, pass_no: int) -> dict | None:
     if data is None:
         return None
     holds = data.get("holds") or {}
-    done = sum(1 for h in holds.values() if h.get("type") is not None or h.get("flag") is not None)
-    return {"done": done, "total": len(holds), "complete": bool(data.get("complete"))}
+    done = sum(1 for h in holds.values() if _done(h))
+    #Worked out, not read from the file: an older file says complete before
+    #its holds have a facing.
+    return {"done": done, "total": len(holds), "complete": done == len(holds)}
 
 
 # ----------------------------------------------------------------------- images
@@ -336,6 +360,10 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
                         "types": list(HOLD_TYPES),
                         "definitions": HOLD_TYPE_DEFINITIONS,
                         "macro_vs_volume": MACRO_VS_VOLUME,
+                        "facings": list(FACINGS),
+                        "facing_definitions": FACING_DEFINITIONS,
+                        "as_mounted": AS_MOUNTED,
+                        "facing_diagonal": FACING_DIAGONAL,
                     })
                 elif len(parts) == 3 and parts[0] == "img" and parts[1] in captures and _IMAGE_NAME.match(parts[2]):
                     path = cache / parts[1] / parts[2]
@@ -447,6 +475,9 @@ th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); 
 .keys button.t2 { outline:2px dashed #9bb8ff; outline-offset:-4px; }
 .keys button.pre { border-color:var(--warn); border-width:2px; }
 .flags { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
+.facings { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+.facings button.on { background:var(--sel); border-color:var(--sel); }
+.facings button.turned { background:var(--warn); color:#000; }
 .flags button.on { background:var(--warn); color:#000; }
 .status { margin-left:auto; display:flex; gap:12px; align-items:center; }
 #saved.err { color:#ff7070; font-weight:600; }
@@ -480,7 +511,8 @@ async function index() {
   const total = captures.reduce((a, c) => a + c.holds, 0);
   const done = captures.reduce((a, c) => a + (c.pass1 ? c.pass1.done : 0), 0);
   app.innerHTML = `<header><h1>Hold labelling</h1><span class="muted">pass 1: ${done}/${total} holds</span></header><main>
-  <p><b>Pass 1</b>: label every capture. Haiku's guess is outlined in orange; press <kbd>Enter</kbd> if it's right, or the key for the right type.<br>
+  <p>Each hold gets a <b>type as mounted</b> (the grip a hand uses on it where it's bolted) and a <b>facing</b> (W/A/S/D, O = none). Tick <b>turned</b> (T) when that type isn't what its shape suggests.<br>
+  <b>Pass 1</b>: label every capture. Haiku's type is outlined in orange; press <kbd>Enter</kbd> if it's right, or the key for the right type. Facing is never pre-filled.<br>
   <b>Pass 2</b>: in a few days, label the ★ captures again. It's blind (no guesses shown) and doesn't look at pass 1.</p>
   <table><tr><th>Capture</th><th>Holds</th><th>Pass 1 (pre-filled)</th><th></th><th>Pass 2 (blind)</th><th></th></tr>
   ${captures.map(c => `<tr>
@@ -494,7 +526,7 @@ async function index() {
 function go(name, pass) { location.search = `?capture=${encodeURIComponent(name)}&pass=${pass}`; }
 
 // ------------------------------------------------------------ labelling view
-let S = null;   // {name, pass, ids, holds, prefill, boxes, classes, types, defs, mvv, pos, help}
+let S = null;   // {name, pass, ids, holds, prefill, boxes, classes, types, defs, mvv, facings, fdefs, mounted, diagonal, pos, help}
 
 async function label(name, pass) {
   app.innerHTML = '<header><h1>Hold labelling</h1></header><main>Preparing crops (first open of a capture takes a few seconds)…</main>';
@@ -504,17 +536,21 @@ async function label(name, pass) {
   const holds = {}, prefill = {};
   for (const id of d.ids) {
     const h = d.file.holds[String(id)] || {};
-    holds[id] = {type: h.type ?? null, type2: h.type2 ?? null, flag: h.flag ?? null};
+    holds[id] = {type: h.type ?? null, type2: h.type2 ?? null, facing: h.facing ?? null, turned: !!h.turned, flag: h.flag ?? null};
     prefill[id] = h.prefill ?? null;
   }
   S = {name, pass, ids: d.ids, holds, prefill, boxes: d.boxes, classes: d.classes, types: d.types,
-       defs: d.definitions, mvv: d.macro_vs_volume, pos: 0, help: false};
+       defs: d.definitions, mvv: d.macro_vs_volume, facings: d.facings, fdefs: d.facing_definitions,
+       mounted: d.as_mounted, diagonal: d.facing_diagonal, pos: 0, help: false};
   const first = S.ids.findIndex(id => !labelled(id));
   S.pos = first < 0 ? 0 : first;
   render();
 }
 
-const labelled = id => S.holds[id].type !== null || S.holds[id].flag !== null;
+const labelled = id => (S.holds[id].type !== null && S.holds[id].facing !== null) || S.holds[id].flag !== null;
+const complete = h => h.type !== null && h.facing !== null;
+const FACING_KEYS = {w: "up", a: "left", s: "down", d: "right", o: "none"};
+const keyOfFacing = f => Object.keys(FACING_KEYS).find(k => FACING_KEYS[k] === f).toUpperCase();
 const keyOf = i => String((i + 1) % 10);   // types 0..9 -> keys 1..9, 0
 
 function render() {
@@ -538,6 +574,10 @@ function render() {
       const cls = [h.type === t ? "t1" : "", h.type2 === t ? "t2" : "", (h.type === null && h.flag === null && pre === t) ? "pre" : ""].join(" ");
       return `<button class="${cls}" onclick="setType('${t}', event.shiftKey)" title="${esc(S.defs[t])}"><kbd>${keyOf(i)}</kbd>${t}</button>`;
     }).join("")}</div>
+  <div class="facings"><span class="muted">facing:</span>${S.facings.map(f =>
+      `<button class="${h.facing === f ? "on" : ""}" onclick="setFacing('${f}')" title="${esc(S.fdefs[f])}"><kbd>${keyOfFacing(f)}</kbd>${f}</button>`).join("")}
+    <button class="${h.turned ? "turned" : ""}" onclick="toggleTurned()" title="The type as mounted isn't what its shape suggests"><kbd>T</kbd>turned${h.turned ? " ✓" : ""}</button>
+  </div>
   <div class="flags">
     <button class="${h.flag === "unclear" ? "on" : ""}" onclick="setFlag('unclear')"><kbd>U</kbd>can't tell</button>
     <button class="${h.flag === "not_a_hold" ? "on" : ""}" onclick="setFlag('not_a_hold')"><kbd>N</kbd>not a hold</button>
@@ -548,22 +588,28 @@ function render() {
     <button onclick="S.help=!S.help;render()"><kbd>H</kbd>definitions</button>
   </div>
   <p class="muted" style="margin:8px 0 0">
-    <b>Number</b> = type, then next hold. <b>Shift+number</b> first = a second type (e.g. a sloping pinch), stays on this hold.
+    <b>Number</b> = type as mounted, <b>W/A/S/D</b> = facing up/left/down/right, <b>O</b> = no single facing; once a hold has both it moves on. <b>T</b> first = turned.
+    <b>Shift+number</b> first = a second type (e.g. a sloping pinch).
     ${S.pass === 1 ? "<b>Enter</b> = Haiku's guess (orange) is right." : "<b>Enter</b> = keep this answer and move on."}
   </p>
   ${S.help ? `<dl class="help">${S.types.map((t, i) => `<dt>${keyOf(i)} · ${t}</dt><dd>${esc(S.defs[t])}</dd>`).join("")}
-    <dt>Macro or volume?</dt><dd>${esc(S.mvv)}</dd></dl>` : ""}
+    <dt>As mounted</dt><dd>${esc(S.mounted)}</dd>
+    <dt>Macro or volume?</dt><dd>${esc(S.mvv)}</dd>
+    ${S.facings.map(f => `<dt>${keyOfFacing(f)} · facing ${f}</dt><dd>${esc(S.fdefs[f])}</dd>`).join("")}
+    <dt>Diagonal</dt><dd>${esc(S.diagonal)}</dd>
+    <dt>T · turned</dt><dd>The type as mounted isn't the type its shape alone would suggest (e.g. a pinch turned so it climbs like a jug).</dd></dl>` : ""}
   </main>`;
 }
 
 let saveChain = Promise.resolve();
 function save() {
   const holds = {};
-  // A second type chosen before the main one stays on the page until the
-  // main type is pressed; the file never holds a type2 without a type.
+  // A second type, facing or turned chosen before the main type stays on the
+  // page until the type is pressed; the file never holds them without a type.
   for (const id of S.ids) {
-    const h = S.holds[id];
-    holds[id] = {type: h.type, type2: h.type === null ? null : h.type2, flag: h.flag};
+    const h = S.holds[id], typed = h.type !== null;
+    holds[id] = {type: h.type, type2: typed ? h.type2 : null, facing: typed ? h.facing : null,
+                 turned: typed && h.turned, flag: h.flag};
   }
   const body = JSON.stringify({holds});
   saveChain = saveChain.then(async () => {
@@ -589,12 +635,24 @@ function setType(t, second) {
   h.type = t; h.flag = null;
   if (h.type2 === t) h.type2 = null;
   delete h.pendingSecond;
-  save(); move(1);
+  save(); complete(h) ? move(1) : render();
+}
+
+function setFacing(f) {
+  const h = S.holds[S.ids[S.pos]];
+  h.facing = f; h.flag = null;
+  save(); complete(h) ? move(1) : render();
+}
+
+function toggleTurned() {
+  const h = S.holds[S.ids[S.pos]];
+  h.turned = !h.turned; h.flag = null;
+  save(); render();
 }
 
 function setFlag(f) {
   const h = S.holds[S.ids[S.pos]];
-  h.flag = h.flag === f ? null : f; h.type = null; h.type2 = null;
+  h.flag = h.flag === f ? null : f; h.type = null; h.type2 = null; h.facing = null; h.turned = false;
   save(); if (h.flag) move(1); else render();
 }
 
@@ -606,11 +664,11 @@ function accept() {
     if (h.type2 === h.type) h.type2 = null;
     save();
   }
-  move(1);
+  h.flag !== null || complete(h) ? move(1) : render();
 }
 
 function clearHold() {
-  S.holds[S.ids[S.pos]] = {type: null, type2: null, flag: null};
+  S.holds[S.ids[S.pos]] = {type: null, type2: null, facing: null, turned: false, flag: null};
   save(); render();
 }
 
@@ -645,6 +703,8 @@ document.addEventListener("keydown", e => {
   else if (k === "u" || k === "U") setFlag("unclear");
   else if (k === "n" || k === "N") setFlag("not_a_hold");
   else if (k === "h" || k === "H") { S.help = !S.help; render(); }
+  else if (FACING_KEYS[k.toLowerCase()]) setFacing(FACING_KEYS[k.toLowerCase()]);
+  else if (k === "t" || k === "T") toggleTurned();
 });
 
 if (params.get("capture")) label(params.get("capture"), Number(params.get("pass")) === 2 ? 2 : 1);

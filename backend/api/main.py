@@ -252,7 +252,8 @@ async def detect(response: Response, photo: UploadFile = File(), gravity: str | 
     #In the background so /detect returns as fast as before (spec AC 6); the
     #app polls GET /hold-types/{detection_id} for the result.
     if HOLD_TYPES_ENABLED:
-        task = asyncio.create_task(run_hold_type_job(detection_id, image, detections, started_at))
+        task = asyncio.create_task(
+            run_hold_type_job(detection_id, image, detections, started_at, scale.get("angles_deg")))
         _hold_type_tasks.add(task)
         task.add_done_callback(_hold_type_tasks.discard)
 
@@ -261,6 +262,7 @@ async def detect(response: Response, photo: UploadFile = File(), gravity: str | 
 
 async def run_hold_type_job(
     detection_id: str, image: Image.Image, detections: list[dict], started_at: float | None = None,
+    angles_deg: list | None = None,
 ) -> None:
     """Classify every hold on the photo and cache the result. Never raises:
     any failure is cached as status "failed", and coaching runs without types.
@@ -269,7 +271,9 @@ async def run_hold_type_job(
 
     `started_at` (the unix time in the pending record) is when the budget
     starts: the job gets HOLD_TYPES_JOB_BUDGET_SECONDS less the time already
-    gone since then. Without it, the job gets the full budget from now."""
+    gone since then. Without it, the job gets the full budget from now.
+    `angles_deg` (the scale's, in detection order) gives the classifier the
+    wall angle at each hold."""
     #Hand the decoded photo on without keeping a reference here, so classify()
     #can free it once the sheets are built rather than after every API call.
     photo = [image]
@@ -280,7 +284,7 @@ async def run_hold_type_job(
         if started_at is not None:
             #Clamped, so a wall-clock step can't stretch or invert the budget.
             budget -= min(max(time.time() - started_at, 0.0), budget)
-        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget)
+        result = await hold_type.classify(photo.pop(), detections, client, budget_s=budget, angles_deg=angles_deg)
         logger.info(
             "hold types: %s, %d holds, %d in / %d out tokens, $%.5f, %.2fs, %d retried / %d failed sheets",
             detection_id, len(result["types"]), result["usage"]["input_tokens"],
