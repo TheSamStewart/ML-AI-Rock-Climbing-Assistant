@@ -42,3 +42,60 @@ From `mobile/ML-Rock-Climbing-App/`:
 ## Cloud sessions (claude.ai/code)
 - `backend/models/best.pt` is deliberately not in the repo, so the YOLO slow tests skip. Don't try to fetch it.
 - Work on your own `claude/*` branch and open a pull request. Never merge, never push to `main` or the human's branches.
+
+## Anti-slop rules
+Every line must earn its place.
+- Build only what the current task needs. No speculative features, options,
+  config flags or "future-proofing".
+- No unnecessary abstractions: no base classes, wrappers, factories or helper
+  layers with only one user. Prefer a plain function.
+- Reuse existing code before writing new code. Prefer editing or deleting over
+  adding.
+- No new dependencies unless they clearly beat a few lines of our own code.
+- No dead code, commented-out code, placeholder TODOs or unused imports.
+- No defensive checks for things that can't happen. Validate at boundaries
+  (user input, image loading, model output), not everywhere.
+- Comments explain *why* or *the maths*, not what obvious code does.
+- No logging/print noise left in. No verbose docstrings on trivial functions.
+- Keep changes minimal and focused. Don't reformat or refactor unrelated code.
+- Before finishing a task, review your own diff and remove anything that
+  isn't required.
+
+  ## How to work with me
+- I own the product goals and priorities. You own the technical implementation.
+- Make low-level decisions yourself (libraries, structure, naming, algorithms,
+  error handling). Choose the option that best fits the priorities below and
+  follows existing patterns in the codebase. Don't ask me to pick between
+  technical options. Pick one, then state the choice and reason in one line.
+- Only stop and ask me when a decision:
+  - changes what the climber sees or the coaching advice they get
+  - adds a paid service, new external dependency, or ongoing cost
+  - affects user data, privacy or security
+  - is hard to undo later
+- When you do ask, explain in plain, non-technical terms what each option means
+  for the product, and give your recommendation.
+- Log notable decisions in DECISIONS.md (one or two lines each: what, why).
+
+## Project priorities
+Goal: give climbers accurate coaching feedback as quickly as possible.
+Most current features derive measurements from images using maths.
+
+1. **Accuracy first.** A wrong measurement means wrong coaching. Never trade
+   correctness for speed.
+2. **Speed second, but it still matters.** Once results are correct, make them
+   fast. Don't accept a large slowdown for a marginal accuracy gain. If a
+   meaningful trade-off exists, flag it to me with rough numbers
+   (e.g. "+2% accuracy, +400ms per image").
+
+   ### Image maths rules
+- Be explicit about units, coordinate systems and image orientation. Comment
+  each formula with what it computes and where it comes from.
+- Vectorise numeric work (e.g. NumPy) instead of Python loops. Don't compute the
+  same value twice. Cache or reuse intermediate results.
+- Every maths function gets tests with known inputs and expected outputs,
+  including edge cases (missing/low-confidence detections, extreme angles,
+  partial occlusion, odd image sizes).
+- When input data is too poor for a reliable result, say so. Don't return a
+  confident-looking number. Low-confidence output must be marked as such.
+- Don't swap a validated formula or model for a "simpler" one without showing
+  it gives the same results on the existing tests.

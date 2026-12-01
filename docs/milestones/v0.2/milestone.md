@@ -34,7 +34,7 @@ By the end of this milestone, the coaching AI gets richer climbing data and the 
 | [#41](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/41) | Coaching-quality eval | `feat/41-coaching-eval` | | ☐ To do |
 | [#42](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/42) | Feedback button per step | `feat/42-step-feedback` | | ☐ To do |
 | **Phase 2: hold data** |||||
-| [#43](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/43) | Hold classification | `feat/43-hold-type` | #41 | ☐ To do |
+| [#43](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/43) | Hold classification | `feat/43-hold-type` | #41 | ☐ To do · 🚩 **orientation decides the label**: read "Orientation decides the label" in Parked plans first |
 | [#44](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/44) | Hold orientation | `feat/44-hold-orientation` | #43 | ☐ To do |
 | [#45](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/45) | Positive / incut | `feat/45-hold-incut` | #43 | ☐ To do |
 | [#46](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/46) | Hold size and shape | `feat/46-hold-size-shape` | #43 | ☐ To do |
@@ -76,6 +76,7 @@ flowchart LR
 2. **#37:** correct both label sets in Roboflow (steps 3 and 6), then train on Colab (step 9).
 3. **#38:** the go thresholds for face angles, then gym trial 2 once the scan is improved (trial 1, 2026-11-27, was a no-go).
 4. **#41 (when it starts):** about 10 field captures with beta you wrote or approved, and sign-off on the rubric.
+5. **#43 (when it starts):** 🚩 hold definitions that include orientation (an edge facing down is an undercling, facing sideways a sidepull), written before you label the eval set. See "Orientation decides the label" under Parked plans.
 
 ## Decisions (across issues)
 - 2026-11-26: workflow is milestone → one GitHub issue per criterion → one branch per issue (`<type>/<n>-<slug>`) → slices. See `docs/docs.md`.
@@ -99,6 +100,11 @@ flowchart LR
 - One request per photo, with the numbered image plus crops.
 - Structured outputs (`output_config.format`, JSON schema) with the type as a fixed list: crimp, jug, sloper, pinch, pocket, edge, volume, other; plus a size.
 - The result goes into the worker payload like the other fields.
+
+**Orientation decides the label** (human, 2026-12-01; important for #43–#47):
+- What a hold *is* depends on which way it faces on the wall, not just its shape. The same plastic can be a different hold once it's turned. For example, an edge facing down is an undercling, and one facing sideways is a sidepull.
+- So a hold's type can't be decided without its orientation. #43 (type) and #44 (orientation) should come out of the same call, and the hold definitions should say, for each type, which orientations it covers.
+- **How to apply:** write the hold definitions (the label list and what each means) with orientation in them before labelling the eval set. Have the classifier see the hold on the wall, in a crop that keeps the wall's up direction (no rotation), with the wall angle given. Re-check the order #43 → #44 at `/start-issue` for #43: they may be one issue.
 
 **Needed either way:**
 - **Keep the photo.** The server drops it after `/detect` (only detections and scale are cached in Redis). Either cache it, or a downscaled copy plus crops, for the same 1 hour, or have the app send it again.

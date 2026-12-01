@@ -16,23 +16,15 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7b | Review fixes from the slices 3–7 review (spec "Slice 7b: review fixes": 4 decisions, docs, code, tests) | ✅ Done 2026-11-28 (all 16 handled, item 12 reverted); reviewed with 7d on 2026-11-30 |
 | 7d | Chained pose accuracy (from the 7b tests; next, before 7c) | ✅ Done 2026-11-30 (shared wall plane + rigid poses; the 3 arc tests pass; replay AC 6 6/7, AC 7 4/4, median 16.0°; `arc_photo_position` per-frame only) |
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
-| 7c-2 | **Next.** Face outlines (7c items 1, 2, 3, 6, 7; the human's overlay notes, see "Known issues" in the slices 5–7 entry) | ☐ To do |
+| 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
+| 7c-2 | **Next.** Face outlines, approach A (one shape from the faces; human, 2026-12-01) (7c items 1, 2, 3, 6, 7; the human's overlay notes, see "Known issues" in the slices 5–7 entry) | ☐ To do |
+| 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01) | ☐ To do |
 | 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** answer the open questions below, then `/start-slice 7c-2`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
+**Needs from the human:** review 7c-1b and `/checkpoint`, then `/start-slice 7c-2`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
 
-**Open questions for the human** (asked 2026-11-30; answer before 7c-2):
-1. **Transitive taint.** If photo C borrowed matches from photo B, and B borrowed from photo A, which the guard later rejected, should C be lined up again too? Today only B is. The reviewer and the agent say yes: a lent match carries its lender's error. It would be done in line-up order, so one round covers every depth, at about 1 s per extra photo. It changes nothing on trial 1, where no wedge photo borrowed from 5 or 8. Details are in the 7c-1 entry.
-2. **The second 7c-1 reviewer's leftovers: into 7c-2, or notes?** The agent's suggestion: fix (a), (b) and (f) in 7c-2 and keep the rest as notes.
-   - (a) Photos given `TAINTED_REASON` after the last round still shaped the final joint fit.
-   - (b) When the guard stops at `MIN_FRAMES`, photos dropped earlier stay rejected, judged by a fit that was then abandoned.
-   - (c) Rejections carried into the rerun aren't offered back.
-   - (d) An offered-back photo that isn't taken keeps its drop-pass reason.
-   - (e) The worst-case time isn't measured.
-   - (f) Doc drift in spec item 9 and the `check()` docstring.
-3. **How is "overlays fixed" judged for 7c-2?** Either you look at the 7 replay overlays, or a number: overlap with `truth.json`'s hand-drawn outlines (IoU ≥ 0.5), which only covers the 2 measured scans.
-4. **Re-tune the face thresholds now, on the 4 measured faces, or after trial 2?** Tuning now risks fitting those 4 faces; trial 2 is the real test.
+The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
 **Trial 1 findings** (from the saved scans, 2026-11-27; details in `backend/field_captures_volumes/scan_trial_2026-11-27/README.md`):
 - **Line-up:** only the 2 successful scans have `frame_diagnostics`. In both, only burst photos 0–1 matched the photo; photos 2+ got 10–64 wall matches and were rejected. The 5 failed scans store only the error, because the `ScanError` fires before the diagnostics are returned, so each posed at most 1 photo. The human walked an arc, turned the phone to keep the volume centred, and lowered it after the photo; by photo 5 or so the wall is seen from 45°+ to the side. Some photos are blurred (104222's photos 2 and 5: Laplacian variance 28 at half resolution, vs 92–122 for its rejected photos 3, 6 and 7). But blur doesn't explain the rejections: sharp photos were rejected too. Every photo is matched only against the anchor photo, never against its neighbour.
@@ -48,6 +40,17 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 **Checklist for trial 2:** bolt spacing set to 25 cm; measure each face from vertical with + / − as in trial 1; note which app face number each measurement belongs to. **Also measure the wall itself beside every scanned volume** (level on the flat wall next to it, + overhang / − slab; it goes in `wall_angle_beside_deg`). Why (2026-11-30): on trial 1's 113654 the bolt grid said −16.6° and the burst photos said −0.4°, with no wall reading to tell which was right, and that volume can't be re-measured. Prefer at least one volume low on the wall, near the floor, as 113654 was.
 
 **App change at the end of the volume feature** (human, 2026-11-30): when volume scans reach climbers, the app reads the result's `wall_plane_disagrees` and asks for a rescan when it's `true` or `null` (unchecked), keeping the degree readout. See the spec's slice 7d decisions.
+
+**Speed (human, 2026-12-01: yes, slice 7e after 7c-2, before trial 2):**
+- **Where the time goes:** a scan takes 10–20 s on the PC (the wedge, 110448, 19–20 s alone). For the wedge, about 10 s is lining up the photos (~0.75 s per `_try_frame`, 14 calls), ~2 s the joint fits (one fit ≈ 0.29 s for 7 frames), and ~8 s the rest (bolts, SIFT, the face sweep), not yet broken down.
+- **The proposal:** a speed slice after 7c-2, before trial 2, with no change to any result (the replay must match exactly):
+  - line up the photos in parallel
+  - compute the burst photos' features in parallel
+  - an analytic Jacobian for the joint fit
+  - time the rest stage by stage
+- **Estimate:** 20 s → ~8–10 s for the wedge, depending on the server's cores.
+
+**At the end of #38** (human, 2026-12-01): fetch origin and resolve any conflicts with `main` before the PR. The agent fetches and reports the conflicts; merging needs the human's go-ahead (`docs/Agents.MD`: source control is the human's).
 
 **Docs to update when #38 is done:** `decisions.md` (trial-1 no-go and why; the line-up method; how the focal length is handled), `testing.md` (the replay tool and the trial scans as reference data), `architecture.md` if `volume_scan.py`'s pipeline changes.
 
@@ -83,6 +86,93 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-01 · Slice 7c-1b: Line-up leftovers
+
+**Status:** Complete. The reviewer's concerns were fixed after its review (the human chose option A for concern 1). Those fixes weren't re-reviewed; the Tester's second round covers them.
+
+**What changed**
+- `backend/wall_analysis/volume_scan.py`:
+  - **`_joint_pose(…, held=None)`:**
+    - `held` frames start outside the fit and are offered back after this call's drops (fix c). One with fewer than `MIN_WALL_INLIERS` correspondences isn't offered back.
+    - A frame offered back and not taken gets its own check's reason, or `OFFER_BACK_REASON` when another frame failed (fix d).
+    - The guard's `check` treats a shared-plane baseline over `MAX_BASELINE_CM` as gross (`BASELINE_LONG_REASON`). A non-finite pose counts as a misfit.
+    - `no_fit()` un-rejects only this call's few-inlier drops; gross drops and held frames stay rejected (fix b, option A).
+    - New return key `baseline_cm`: the shared-plane baseline of frames rejected as too long.
+  - **`scan_volume`'s re-line block:**
+    - `joint_fit`, `untrusted` and `spread`.
+    - **Transitive re-line:** every frame borrowing, at any depth, from an untrusted frame or from one being lined up again is lined up again, lenders first.
+    - **Untrusted** now also covers a non-finite 8-DoF pose ("bad pose") and "baseline too long", including on the 8-DoF pose when there's no fit (the 7c-1 review's item 1).
+    - **After `RELINE_ROUNDS`:** tainted frames, plus every frame rejected so far, go into `excluded`. The fit is rerun without them until nothing new is tainted, with nothing offered back (fix a, and the 7c-1b review's concern 2).
+    - The after-fit "baseline too long" branch and a "bad pose" branch, both unreachable, are removed.
+    - A guard-rejected entry shows the shared-plane baseline when it's too long.
+  - **New constants:** `OFFER_BACK_REASON`, `BASELINE_LONG_REASON`.
+- `backend/tests/test_volume_scan.py` (Tester), the "slice 7c-1b" section, 31 tests:
+  - **Second-hand borrowing:** lender kept and lender dropped, with lenders-first order.
+  - **Taint:** the `TAINTED_REASON` path at `RELINE_ROUNDS` 0 and 1 (first time it's run in a test), and taint reruns that don't offer back.
+  - **No fit:** only few-inlier drops come back.
+  - **Held frames and offer-back reasons.**
+  - **Baseline too long:** in the guard and with no fit, including a lending case.
+  - **Non-finite pose.**
+  - **Constants** checked against the spec text.
+  - **Updated:** `test_guard_stops_at_min_frames_…` (new case `few_dropped_comes_back`) and `test_guard_rejection_carries_over_to_the_rerun` (it's now offered back and kept).
+- **Docs:**
+  - `spec.md`: slice rows 7c-1b and 7e; Decisions ("Answers to the 7c-1 open questions", "The 7c-1 review the human asked for", "7c-1b, how it's built", "7c-2 approach: A"); the "Changed in slice 7c-1b" contract; fix (f) in item 9; the 7d no-fit rule marked as replaced.
+  - `handover.md`: Status, "At the end of #38", Speed.
+  - `milestone.md`: the #43 orientation flag (also posted on issue #43).
+
+**Results**
+- **Full suite:** `uv run python -m pytest` → **1195 passed, 1 failed, 4 skipped, 2 xfailed** (19 min 30 s).
+  - The failure is `test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc]`, 7c-2 item 6, unchanged.
+  - The skips: `test_bad_spacing_422[]` (empty spacing, spec silent) and three depth-null skips; all from before this slice.
+- **Fast, `tests/test_volume_scan.py`:** 240 passed, 1 skipped.
+- **Replay:** unchanged.
+  - AC 6 **6/7** (6/7, 8/8, 5/8, 7/9, 8/9, 9/9, 7/9).
+  - AC 7 **4/4**.
+  - Median **16.0°**, max 29.8°.
+  - The wedge as before: frame 7 rejected, and not taken back when offered; 5 relines and fails; 8 relines and is used.
+- **(e) Time:**
+  - **Wedge, measured back to back:** 18.8 s on 7c-1's code, 20.0 s on 7c-1b's (a rerun of 7c-1b's gave 19.2 s; ~0.8 s is run-to-run noise). The measured extra is one fit, offering frame 7 back (~0.4 s).
+  - **Unit costs:** one joint fit ≈ 0.29 s (7 frames, 1288 correspondences); one `_try_frame` ≈ 0.75 s.
+  - **Worst case, by count:** a `_joint_pose` call does at most ~2n fits (n − 2 drops, then n − 3 dropped plus held offered back). There are 1 + `RELINE_ROUNDS` calls, plus one per taint pass, each taking at least one frame out. Lining up again is at most n `_try_frame` per round.
+  - **For n = 12:** about 3 calls × 24 fits × ~0.5 s ≈ 36 s of fits, plus ≤ 2 × 12 × 0.75 s ≈ 18 s of re-line. Each extra taint pass adds up to ~12 s. Only a scan where almost every frame fails would get near this. No trial scan does: the slowest is the wedge, with 2 `_joint_pose` calls (1.2 s + 0.7 s).
+- **Not run:** `eval_field`, `eval_scale`, `eval_angle` (no scale, angle, bolt or detection change). No app files changed.
+- **Done-when:**
+  - Each item fixed with a test: **met**, except ranking within few-inlier frames (no test, see Known issues).
+  - (e) timed: **met**.
+  - Replay AC 6 ≥ 6/7 and AC 7 4/4: **met**, unchanged.
+  - AC 1 unchanged: **met**.
+
+**Decisions** (recorded in spec: yes)
+- The answers to the 7c-1 open questions:
+  - transitive re-line, yes
+  - fix all of (a)–(f)
+  - 7c-2's overlays judged by the human looking at them
+  - no re-tuning during 7c-2; revisit at its end
+  - (human, 2026-12-01)
+- 7c-1b as its own slice before 7c-2. 7c-2 uses approach A. 7e (speed) comes after 7c-2 (human, 2026-12-01).
+- "Baseline too long" (8-DoF or shared-plane) and a non-finite 8-DoF pose are untrusted (left to the agent, 2026-12-01).
+- **Option A** (human, 2026-12-01, the 7c-1b review's concern 1): with no fit, only few-inlier drops come back. Gross drops stay rejected, because their own 8-DoF pose is the kind that slides into a wrong pose.
+- **Taint reruns don't offer back** the frames rejected so far (agent, from the review's concern 2).
+
+**Questions for the human**
+- None new. The AC 7 go thresholds are still open.
+
+**Known issues / context for the next session**
+- **Untested:**
+  - ranking within the few-inlier frames (the Tester couldn't build a case without the fit);
+  - no fit after offer-back (a non-finite final fit);
+  - a non-finite shared-plane pose counting as a misfit.
+
+  All three need internal steps of the fit to reach.
+- **Leftovers from the 7c-1b review, left as notes:**
+  - `_joint_pose` drops `held` entries for frames not in `f8` without a trace. `scan_volume` never passes one.
+  - `held_tainted` is a unit-test-only case.
+- **CLAUDE.md conflict:** the human's new rule says to log decisions in DECISIONS.md, while the product rules hold `docs/decisions.md` until #38 is done. Decisions stay in the spec until then.
+- **At the end of #38:** fetch origin and resolve conflicts (see above).
+- **Next:** `/start-slice 7c-2`, approach A.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-11-30 · Slice 7c-1: Line-up follow-ups
 

@@ -65,7 +65,18 @@ joint fit. Re-line: frames tainted together don't reline through each other's
 old homography; a frame dropped when lined up again taints its borrowers; a
 relined, now unused link keeps served_as_link and its first linked_from with
 the re-line attempt's reason; guard rejections carry over to the rerun.
+
+Slice 7c-1b (line-up leftovers): re-line spreads down the chain (second-hand
+borrowers, lenders first, never through a frame still waiting); TAINTED_REASON
+frames and their borrowers are left out of the final joint fit; "baseline too
+long" (guard and no-fit) and "bad pose" frames are untrusted; with no joint
+fit, frames dropped by the abandoned fit aren't rejected; held rejections are
+offered back (kept, own reason, or OFFER_BACK_REASON); the gross frame
+furthest past its limit is dropped first. `_joint_pose` is called directly
+with arguments captured from a clean scan.
 """
+import contextlib
+import copy
 import functools
 import inspect
 import io
@@ -1160,6 +1171,8 @@ PHOTO_MATCH_REASON = re.compile(r"matches with the photo|photo inliers|photo mat
 FEW_PLANE_INLIERS_TEXT = "pose check: too few inliers on the shared wall plane"
 PLANE_MISFIT_TEXT = "pose check: the pose doesn't fit the shared wall plane"
 SHARED_PLANE_REASONS = {FEW_PLANE_INLIERS_TEXT, PLANE_MISFIT_TEXT}
+# Slice 7c-1b: a frame offered back that passed itself but made another fail.
+OFFER_BACK_TEXT = "pose check: taking it back made another frame fail the shared wall plane"
 
 
 def _assert_one_attempt(diags):
@@ -1212,7 +1225,9 @@ def _assert_one_attempt(diags):
         if "shared wall plane" in reason:
             # Slice 7d: a guard rejection on the shared plane never reads as the
             # line-up's own "too few wall inliers" (which the entry passed).
-            assert reason in SHARED_PLANE_REASONS, f"shared-plane reason {reason!r} not one of {SHARED_PLANE_REASONS}"
+            # Slice 7c-1b adds OFFER_BACK_REASON.
+            ok = SHARED_PLANE_REASONS | {OFFER_BACK_TEXT}
+            assert reason in ok, f"shared-plane reason {reason!r} not one of {ok}"
         if "wall_ncc_peak" in e:
             assert "wall_ncc" in e, f"wall_ncc_peak without wall_ncc: {e}"
         if "wall_ncc" in e:
@@ -2561,7 +2576,7 @@ def _true_subset(theta_deg, n, seed=2):
 
 
 def _corr_fn(kind, *args):
-    return {"heavy": _heavy_tilted, "subset": _true_subset, "roll": _rolled}[kind](*args)
+    return {"heavy": _heavy_tilted, "subset": _true_subset, "roll": _rolled, "mostly": _mostly_outliers}[kind](*args)
 
 
 @functools.lru_cache(maxsize=None)
@@ -2757,13 +2772,16 @@ def test_guard_offers_a_dropped_frame_back_when_the_refit_passes():
 # MIN_FRAMES: dropping stops at 2 frames. If they still fail the guard there's
 # no joint fit (wall_plane_moved_deg and wall_plane_disagrees null), the frames
 # left keep their own 8-DoF poses, and nothing is rejected below MIN_FRAMES.
-# A frame dropped before reaching MIN_FRAMES stays rejected (7d: a guard
-# rejection stays when no fit comes out).
+# A frame dropped as gross before reaching MIN_FRAMES stays rejected with its
+# reason. Slice 7c-1b (fix (b), human option A): a frame dropped for too few
+# inliers (here 10 or 16 true of 40 correspondences) is *not* rejected when no
+# fit comes out, and keeps its own 8-DoF pose.
 MIN_FRAMES_CASES = {
     "one_rolled": ((12, 24), (("roll", 1, 30.0),), {}),
     "gross_tilted": ((12, 24), (("heavy", 1, 24, 20.0, 30.0),), {}),
     "both_rolled": ((12, 24), (("roll", 0, 30.0), ("roll", 1, -30.0)), {}),
     "three_down_to_two": ((12, 18, 24), (("roll", 1, 40.0), ("roll", 2, 25.0)), {1: PLANE_MISFIT_TEXT}),
+    "few_dropped_comes_back": ((12, 18, 24), (("mostly", 0, 10, 30), ("mostly", 1, 16, 24)), {}),
 }
 
 
@@ -2988,21 +3006,35 @@ def test_relined_frame_that_fails_keeps_served_as_link_and_its_original_link(cas
             _assert_within_ac6(o, base, turn)
 
 
-# (d) The rerun of the joint fit leaves out the frames already rejected, whose
-# rejections carry over: the guard rejects frame k on the first call only.
+# (d) The rerun of the joint fit gets the first fit's rejections carried in.
+# The guard rejects frame k (a good frame) on the first call only.
+# Changed in slice 7c-1b (fix (c)): the rejection is carried in as `held`
+# {k: reason}, k starts outside the rerun's fit, is offered back, and is kept
+# because the refit with it passes. (Under 7c-1 this test required frame k to
+# stay rejected with PLANE_MISFIT_REASON, which (c) reverses.) Its borrowers
+# were still lined up again: k was untrusted when the re-line ran.
 @pytest.mark.parametrize("arc", list(RELINE_ARCS))
 def test_guard_rejection_carries_over_to_the_rerun(arc):
     thetas, k = RELINE_ARCS[arc]
-    result, diags, base, turn, log = _reline_scan(thetas, k, first_call_only=True)
-    assert log["reline"], "setup: nothing was lined up again, so there's no rerun"
-    assert log["joint_calls"] >= 2, f"setup: the joint fit wasn't rerun ({log['joint_calls']} call)"
+    result, diags, base, turn, log = _fault_scan(thetas, reject=((k, 1, 1),))
+    assert any(t["call"] > 0 for t in log["tries"]), "setup: nothing was lined up again, so there's no rerun"
+    assert len(log["joint"]) >= 2, f"setup: the joint fit wasn't rerun ({len(log['joint'])} call)"
+    second = log["joint"][1]
+    assert second["held"].get(k) == PLANE_MISFIT_TEXT, \
+        f"the first fit's rejection of frame {k} wasn't carried into the rerun as held: {second['held']}"
+    assert k not in second["fit"], f"held frame {k} started inside the rerun's fit"
+    assert result is not None, f"ScanError: {diags}"
     _assert_diagnostics(diags, len(thetas))
     by = _by_frame(diags)
-    assert by[k]["used"] is False and by[k].get("reason") == PLANE_MISFIT_TEXT, \
-        f"frame {k}, rejected by the first fit, came back in the rerun: {by[k]}"
+    assert by[k]["used"] is True, f"frame {k}, held into the rerun, wasn't taken back though the refit passes: {by[k]}"
+    assert by[k].get("relined") is not True, by[k]
+    first = _first_tries(log)
+    for j in _downstream(first, k):
+        assert by[j].get("relined") is True, f"frame {j} borrowed (at any depth) from frame {k}, not relined: {by[j]}"
     for e in diags:
         if e["used"]:
             _assert_within_ac6(e, base, turn)
+    assert result["frames_used"] == sum(e["used"] for e in diags), diags
 
 
 # --- item 11c: _narrow(pts, photo_min_side) --------------------------------
@@ -3168,6 +3200,733 @@ def test_outside_sign_none_without_a_winding_or_an_edge():
     assert volume_scan._outside_sign(0, p, q) is None
     for w in (1, -1):
         assert volume_scan._outside_sign(w, p, p.copy()) is None
+
+
+# ---------------------------------------------------------------------------
+# slice 7c-1b: line-up leftovers (spec Contracts, "Changed in slice 7c-1b")
+# ---------------------------------------------------------------------------
+
+TAINTED_TEXT = "pose check: lined up through a frame that was rejected"
+BASELINE_LONG_TEXT = "baseline too long"
+BAD_POSE_TEXT = "bad pose"
+PLANAR_D = F_PLANAR * SPACING_CM / LAT_S   # the photo's distance to the planar wall, cm
+
+
+def test_slice7c1b_constants():
+    vs = volume_scan
+    assert vs.TAINTED_REASON == TAINTED_TEXT
+    assert vs.OFFER_BACK_REASON == OFFER_BACK_TEXT
+    assert vs.BASELINE_LONG_REASON == BASELINE_LONG_TEXT
+    assert vs.PLANE_MISFIT_REASON == PLANE_MISFIT_TEXT
+    assert vs.FEW_PLANE_INLIERS_REASON == FEW_PLANE_INLIERS_TEXT
+    assert vs.MAX_BASELINE_CM == 500
+    assert vs.MIN_FRAMES == 2
+    assert vs.RELINE_ROUNDS == 2
+    sig = inspect.signature(vs._joint_pose)
+    assert list(sig.parameters) == ["Kp", "R", "t", "Kfs", "f8", "corrs", "held"], sig
+    assert sig.parameters["held"].default is None, sig
+
+
+# --- the guard, called directly ---------------------------------------------
+#
+# `_joint_pose(Kp, R, t, Kfs, f8, corrs, held=None)` is called with the
+# arguments a clean planar scan gave it (captured once per arc), with some
+# frames' correspondences or 8-DoF poses replaced. The layout was seen at run
+# time (the tests skip if it differs): f8 {frame: {"R", "t", "baseline_cm",
+# "turn_deg"}}, world -> camera poses in cm; corrs a list by frame of (photo
+# px, burst photo px) N x 2 arrays. It returns a dict with `rejected` {frame:
+# reason} and `poses` ({frame: pose}, None without a joint fit).
+
+@functools.lru_cache(maxsize=None)
+def _joint_args_cached(thetas):
+    if _JOINT_POSE is None:
+        pytest.skip("volume_scan has no _joint_pose")
+    first = {}
+
+    def spy(*args, **kwargs):
+        if not first:
+            b = inspect.signature(_JOINT_POSE).bind(*args, **kwargs)
+            first.update(copy.deepcopy(dict(b.arguments)))
+        return _JOINT_POSE(*args, **kwargs)
+
+    views = [_planar_view(th) for th in thetas]
+    with patch.object(volume_scan, "_joint_pose", spy):
+        _planar_scan([v[0] for v in views])
+    if not first:
+        pytest.skip("scan_volume never called _joint_pose")
+    return first
+
+
+def _joint_args(thetas):
+    a = copy.deepcopy(_joint_args_cached(tuple(thetas)))
+    n = len(thetas)
+    f8, corrs = a.get("f8"), a.get("corrs")
+    if not (isinstance(f8, dict) and sorted(f8) == list(range(n))
+            and all(isinstance(p, dict) and {"R", "t", "baseline_cm"} <= set(p) for p in f8.values())):
+        pytest.skip(f"f8 isn't {{frame: {{R, t, baseline_cm, ...}}}} for all {n} frames: {f8!r:.200}")
+    if not (isinstance(corrs, (list, tuple)) and len(corrs) == n
+            and all(isinstance(c, tuple) and len(c) == 2 for c in corrs)):
+        pytest.skip(f"corrs isn't a list of (src, dst) for all {n} frames: {type(corrs).__name__}")
+    a["corrs"] = list(corrs)
+    a.pop("held", None)
+    return a
+
+
+def _call_joint(a, held=None):
+    """(rejected, poses, raw output) of the real _joint_pose on the arguments `a`."""
+    out = volume_scan._joint_pose(a["Kp"], a["R"], a["t"], a["Kfs"], a["f8"], list(a["corrs"]),
+                                  held=None if held is None else dict(held))
+    assert isinstance(out, dict) and "rejected" in out and "poses" in out, f"_joint_pose returned {out!r:.300}"
+    poses = out["poses"]
+    assert poses is None or isinstance(poses, dict), f"poses is {type(poses).__name__}"
+    return dict(out["rejected"] or {}), poses, out
+
+
+def _apply(a, k, kind, *args):
+    """Replace frame k's correspondences (and for "far" its 8-DoF pose)."""
+    if kind == "far":
+        _far_camera(a, k, *args)
+    elif kind == "far_corrs":
+        _far_camera(a, k, *args, pose=False)
+    elif kind == "few":
+        a["corrs"][k] = _few(*a["corrs"][k])
+    else:
+        a["corrs"][k] = _corr_fn(kind, *args)(*a["corrs"][k])
+
+
+def _far_camera(a, k, back_cm, pose=True):
+    """Frame k becomes a camera back_cm further from the wall than the photo's,
+    turned like the photo: its correspondences are the photo points' exact
+    images in that camera (the planar wall, PLANAR_D from the photo) and its
+    8-DoF pose is that camera's. The two agree, so the only thing wrong with
+    the frame is how far it is from the photo (baseline back_cm, turn 0).
+    pose=False leaves its 8-DoF pose as it was."""
+    kp, kf = np.asarray(a["Kp"], np.float64), np.asarray(a["Kfs"][k], np.float64)
+    rp, tp = np.asarray(a["R"], np.float64), np.asarray(a["t"], np.float64).ravel()
+    c_rel = np.array([0.0, 0.0, -float(back_cm)])                     # in the photo camera's frame
+    h = kf @ (np.eye(3) + np.outer(-c_rel, [0.0, 0.0, 1.0]) / PLANAR_D) @ np.linalg.inv(kp)
+    src, dst = a["corrs"][k]
+    p = np.c_[np.asarray(src, np.float64), np.ones(len(src))] @ h.T
+    a["corrs"][k] = (np.array(src, copy=True), (p[:, :2] / p[:, 2:]).astype(np.asarray(dst).dtype))
+    if not pose:
+        return
+    centre = -rp.T @ tp + rp.T @ c_rel
+    pose = dict(a["f8"][k])
+    t_old = np.asarray(pose["t"])
+    pose.update(R=rp.copy(), t=(-rp @ centre).reshape(t_old.shape).astype(t_old.dtype),
+                baseline_cm=float(back_cm), turn_deg=0.0)
+    a["f8"][k] = pose
+
+
+def _joint_case(thetas, mods=()):
+    a = _joint_args(thetas)
+    for k, kind, *args in mods:
+        _apply(a, k, kind, *args)
+    return a
+
+
+def _assert_fit(rejected, poses, n, want_rejected, what):
+    assert poses is not None, f"{what}: no joint fit; rejected {rejected}"
+    assert rejected == want_rejected, f"{what}: rejected {rejected}, want {want_rejected}"
+    assert set(poses) == set(range(n)) - set(want_rejected), \
+        f"{what}: poses for frames {sorted(poses)}, want {sorted(set(range(n)) - set(want_rejected))}"
+
+
+# Item 6: "baseline too long" is a guard check on the shared-plane pose. The
+# far frame's correspondences and its own pose agree, so it isn't a misfit;
+# its shared-plane pose is back_cm from the photo. 420 cm is the control: the
+# same construction under MAX_BASELINE_CM is kept.
+@pytest.mark.parametrize("back_cm, too_far", [(600.0, True), (420.0, False)], ids=["600cm", "420cm"])
+def test_7c1b_guard_drops_a_shared_plane_pose_too_far_from_the_photo(back_cm, too_far):
+    k = 3
+    a = _joint_case(GUARD_ARC, [(k, "far", back_cm)])
+    rejected, poses, out = _call_joint(a)
+    want = {k: BASELINE_LONG_TEXT} if too_far else {}
+    _assert_fit(rejected, poses, len(GUARD_ARC), want, f"frame {k} {back_cm} cm from the photo")
+    if too_far:
+        # The shared-plane baseline it was judged on comes back too (7c-1b review).
+        b = (out.get("baseline_cm") or {}).get(k)
+        assert _is_num(b) and b > volume_scan.MAX_BASELINE_CM and abs(b - back_cm) <= 0.05 * back_cm, \
+            f"baseline_cm for frame {k}: {out.get('baseline_cm')!r}, want ~{back_cm}"
+
+
+# Fix (b), "No fit" (human option A): when the guard still fails with
+# MIN_FRAMES left, only frames this call dropped for too few inliers are
+# un-rejected. Frames dropped as gross keep their reason; frames with too few
+# correspondences to fit (decided before any fit) and held frames stay
+# rejected, held ones with the reason they were held with.
+# Each case: (arc, frame changes, held, want rejected). "mostly" frames keep
+# 10 or 16 true of 40 correspondences: enough to fit, too few inliers.
+NO_FIT_CASES = {
+    # both few-inlier frames: one dropped, the other still fails at MIN_FRAMES
+    "few_dropped_comes_back": ((12, 18, 24), [(0, "mostly", 10, 30), (1, "mostly", 16, 24)], None, {}),
+    # frame 1 (rolled 40 deg) dropped as gross, frame 2 (rolled 25 deg) still fails
+    "gross_dropped_stays": ((12, 18, 24), [(1, "roll", 40.0), (2, "roll", -25.0)], None, {1: PLANE_MISFIT_TEXT}),
+    # gross frame 2 dropped first, then a few-inlier frame; the other still fails
+    "gross_stays_few_comes_back": (GUARD_ARC, [(0, "mostly", 10, 30), (1, "mostly", 16, 24), (2, "roll", 40.0)],
+                                   None, {2: PLANE_MISFIT_TEXT}),
+    "too_few_to_fit_stays": (GUARD_ARC, [(0, "few"), (1, "roll", 40.0), (2, "roll", -25.0)], None,
+                             {0: FEW_PLANE_INLIERS_TEXT, 1: PLANE_MISFIT_TEXT}),
+    # held with a reason its own (true) correspondences wouldn't give: kept as held
+    "held_stays_rejected": (GUARD_ARC, [(1, "roll", 40.0), (2, "roll", -25.0)], {3: FEW_PLANE_INLIERS_TEXT},
+                            {1: PLANE_MISFIT_TEXT, 3: FEW_PLANE_INLIERS_TEXT}),
+}
+
+
+@pytest.mark.parametrize("case", list(NO_FIT_CASES))
+def test_7c1b_no_fit_unrejects_only_the_few_inlier_drops(case):
+    thetas, mods, held, want = NO_FIT_CASES[case]
+    a = _joint_case(thetas, mods)
+    rejected, poses, _ = _call_joint(a, held=held)
+    assert poses is None, f"a joint fit came out of frames that fail the guard: poses for {sorted(poses)}"
+    assert rejected == want, f"rejected {rejected}, want {want}"
+
+
+# "No fit" (item 6), through scan_volume (which applies it, per the spec).
+# Frame k lines up with the homography of a camera 600 cm back (far_h), so its
+# 8-DoF baseline is 600 cm. In every joint fit its correspondences are those of
+# a camera 480 cm back: its shared-plane pose is under MAX_BASELINE_CM and
+# 120 cm from its 8-DoF pose, inside the centre limit (25% of 600 cm), so the
+# guard passes it. Every other frame keeps 16 true of 40 correspondences, so
+# the guard drops them for too few inliers down to MIN_FRAMES and still fails:
+# no joint fit. Those drops are un-rejected and keep their own (true) 8-DoF
+# poses; frame k keeps its 8-DoF pose, 600 cm out: "baseline too long",
+# showing that baseline. It is untrusted, so in "lends" the frames that
+# borrowed from it (at any depth) are lined up again without it.
+NO_FIT_FAR = {
+    "lends_nothing": ((12, 18, 24), 2),
+    "lends": ((6, 12, 18, 24, 30, 34), 2),
+}
+
+
+@pytest.mark.parametrize("case", list(NO_FIT_FAR))
+def test_7c1b_no_fit_frame_with_a_long_8dof_baseline_is_baseline_too_long(case):
+    thetas, k = NO_FIT_FAR[case]
+    few = tuple((j, "mostly", 16, 24) for j in range(len(thetas)) if j != k)
+    result, diags, base, turn, log = _fault_scan(thetas, joint=((k, "far_corrs", 480.0),) + few, far_h=(k, 600.0))
+    down = _downstream(_first_tries(log), k)
+    assert bool(down) == (case == "lends"), f"setup: frames that borrowed from frame {k}: {sorted(down)}"
+    assert all(c["poses"] is None for c in log["joint"]), f"setup: a joint fit came out: {log['joint']}"
+    assert result is not None, f"ScanError: {diags}"
+    _assert_diagnostics(diags, len(thetas))
+    _assert_wall_plane_fields(result)
+    assert result["wall_plane_moved_deg"] is None, result["wall_plane_moved_deg"]
+    by = _by_frame(diags)
+    e = by[k]
+    assert e["used"] is False and e.get("reason") == BASELINE_LONG_TEXT, \
+        f"frame {k}, 600 cm from the photo by its 8-DoF pose, with no joint fit: {e}"
+    if "baseline_cm" in e:
+        assert e["baseline_cm"] > volume_scan.MAX_BASELINE_CM, f"'baseline too long' showing {e['baseline_cm']} cm"
+    for j in down:
+        assert by[j].get("relined") is True, f"frame {j} borrowed from untrusted frame {k}, not relined: {by[j]}"
+    _assert_reline_order(log, {k}, "no-fit baseline too long")
+    for j in set(range(len(thetas))) - {k} - down:
+        assert by[j]["used"] is True, f"frame {j}, dropped for too few inliers by the abandoned fit, unused: {by[j]}"
+    for o in diags:
+        if o["used"]:
+            _assert_within_ac6(o, base, turn, "own 8-DoF pose: ")
+    assert result["frames_used"] == sum(o["used"] for o in diags), diags
+
+
+# Fix (c): held rejections start outside the fit and are offered back; kept
+# when the refit with them passes the guard for every frame.
+def test_7c1b_held_frame_is_offered_back_and_kept_when_the_refit_passes():
+    a = _joint_case(GUARD_ARC)
+    rejected, poses, _ = _call_joint(a, held={2: PLANE_MISFIT_TEXT})
+    _assert_fit(rejected, poses, len(GUARD_ARC), {}, "good frame 2 held")
+
+
+# Offer-back: a held frame with fewer than MIN_WALL_INLIERS correspondences
+# can't be fitted, so it isn't offered back and keeps its held reason.
+def test_7c1b_held_frame_too_few_to_fit_keeps_its_held_reason():
+    a = _joint_case(GUARD_ARC, [(2, "few")])
+    rejected, poses, _ = _call_joint(a, held={2: PLANE_MISFIT_TEXT})
+    _assert_fit(rejected, poses, len(GUARD_ARC), {2: PLANE_MISFIT_TEXT}, "frame 2 held with 10 correspondences")
+
+
+# Fix (d): a held frame offered back and not taken gets the reason its own
+# offer-back check gave it (here a misfit: rolled 30 deg), not the held one.
+# (A unit test: scan_volume never holds a frame with TAINTED_REASON.)
+@pytest.mark.parametrize("held_reason", [FEW_PLANE_INLIERS_TEXT, TAINTED_TEXT], ids=["held_few", "held_tainted"])
+def test_7c1b_held_frame_not_taken_back_gets_its_own_offer_back_reason(held_reason):
+    a = _joint_case(GUARD_ARC, [(2, "roll", 30.0)])
+    rejected, poses, _ = _call_joint(a, held={2: held_reason})
+    _assert_fit(rejected, poses, len(GUARD_ARC), {2: PLANE_MISFIT_TEXT}, "frame 2 rolled 30 deg, held")
+
+
+# Fix (d), OFFER_BACK_REASON: the drag frame (DRAG_ARC's 18 deg view, many
+# correspondences on a wall tilted 20 deg, not rolled) passes the guard itself
+# but pulls the plane so the 24 deg frame fails (setup, checked first: in the
+# fit from the start, frame 3 is the one rejected). Held, it is offered back;
+# its own check passes but frame 3 then fails, so it isn't taken, with
+# OFFER_BACK_REASON.
+def test_7c1b_offered_back_frame_that_makes_another_fail_gets_offer_back_reason():
+    mods = [(DRAG_GROSS, "heavy", DRAG_ARC[DRAG_GROSS], DRAG_TILT, 0.0)]
+    rej0, _, _ = _call_joint(_joint_case(DRAG_ARC, mods))
+    assert DRAG_GROSS not in rej0 and rej0.get(DRAG_GOOD) in SHARED_PLANE_REASONS, \
+        f"setup: in the fit, the drag frame {DRAG_GROSS} should pass and frame {DRAG_GOOD} fail: rejected {rej0}"
+    rejected, poses, _ = _call_joint(_joint_case(DRAG_ARC, mods), held={DRAG_GROSS: PLANE_MISFIT_TEXT})
+    _assert_fit(rejected, poses, len(DRAG_ARC), {DRAG_GROSS: OFFER_BACK_TEXT}, "drag frame held")
+
+
+# Item 9, within the gross frames: the one furthest past its limit goes
+# first. Three frames; the 18 deg frame drags the plane (20-25 deg tilt) and is
+# rolled 30 deg, so it is at least 3x past its own limit; its pull puts the
+# 30 deg frame past a limit too (setup, roll 0; with a 24 deg frame instead the
+# pull isn't enough). The 30 deg frame is less far past: measured
+# independently on the fully tilted plane (an upper bound for the fit's
+# partly tilted one). With 3 frames the first drop decides: dropping the drag
+# frame leaves two good frames (a fit, the drag frame rejected); dropping the
+# 30 deg frame first would leave the drag frame failing with MIN_FRAMES left
+# (no fit). "first_dragged" lists the dragged frame first, so dropping in
+# frame order doesn't pass by accident.
+# (A case where the dragged frame is further past than the drag frame isn't
+# included: the drag frame's own excess comes from its roll *and* the tilt,
+# which can't be measured without the fit itself.)
+RANK3_CASES = {                     # (arc, drag frame, dragged frame, tilt deg)
+    "drag_first": ((12, 18, 30), 1, 2, 20.0),
+    "first_dragged": ((30, 12, 18), 2, 0, 25.0),   # the 30 deg frame has fewer matches here: 25 deg needed
+}
+RANK3_ROLL = 30.0
+
+
+@pytest.mark.parametrize("case", list(RANK3_CASES))
+def test_7c1b_guard_drops_the_gross_frame_furthest_past_its_limit_first(case):
+    thetas, gross_k, good_k, tilt = RANK3_CASES[case]
+
+    def mods(roll):
+        return [(gross_k, "heavy", thetas[gross_k], tilt, roll)]
+
+    rej0, _, _ = _call_joint(_joint_case(thetas, mods(0.0)))
+    assert gross_k not in rej0 and rej0.get(good_k) == PLANE_MISFIT_TEXT,         f"setup: unrolled, the drag frame {gross_k} should pass and frame {good_k} be a misfit: rejected {rej0}"
+    a = _joint_case(thetas, mods(RANK3_ROLL))
+    t, c, _ = _rigid_on_tilted_plane(*a["corrs"][good_k], thetas[good_k], tilt)
+    good = _misfit_excess(t, c, a["f8"][good_k]["baseline_cm"])
+    gross = RANK3_ROLL / volume_scan.JOINT_MAX_TURN_DIFF_DEG
+    assert good + 0.5 < gross, f"setup: frame {good_k} is {good:.2f}x past even on the tilted plane, vs {gross:.2f}x"
+    rejected, poses, _ = _call_joint(a)
+    _assert_fit(rejected, poses, len(thetas), {gross_k: PLANE_MISFIT_TEXT},
+                f"drag frame {gross_k} >= {gross:.2f}x past, frame {good_k} <= {good:.2f}x")
+
+
+# --- re-line, through scan_volume -------------------------------------------
+#
+# `_fault_scan` runs a planar arc through scan_volume with the real
+# `_joint_pose` and `_try_frame` wrapped, and logs every call:
+#  - reject ((frame, first_call, last_call or None), ...): the guard is made to
+#    reject the frame (PLANE_MISFIT_REASON) on those _joint_pose calls
+#    (1-based) where it has correspondences (as _reject_frame);
+#  - joint (frame, kind, *args): frame changes applied to every _joint_pose
+#    call's arguments (_apply, e.g. ("far", 600.0));
+#  - fail: frames whose re-line attempts fail (as _reline_scan);
+#  - rounds: RELINE_ROUNDS for the scan;
+#  - bad_h: a frame whose line-up attempt returns a NaN homography to
+#    scan_volume (its own info unchanged). The other frames' line-up attempts
+#    are offered its real homography instead (and the clean run's Hpred),
+#    so they borrow from it as in the clean run; only its own pose is
+#    non-finite;
+#  - far_h (frame, back_cm): that frame's line-up attempt returns the
+#    homography of a camera back_cm further back (_far_h), so its 8-DoF pose
+#    is that far from the photo; the others are given its real one, as for
+#    bad_h.
+# log["joint"]: per call {fit (frames with a pose and correspondences, not
+# held), held, rejected, poses (set or None)}; log["tries"]: per _try_frame
+# call {frame, call (# _joint_pose calls before it: 0 = line-up), Hs, H, ok,
+# lenders}.
+
+def _first_tries(log):
+    """frame -> its successful line-up attempt (before the first joint fit)."""
+    out = {}
+    for t in log["tries"]:
+        if t["call"] == 0 and (t["ok"] or t["frame"] not in out):
+            out[t["frame"]] = t
+    return out
+
+
+def _downstream(first, k):
+    """Frames whose line-up borrowed from k, or from such a frame, at any depth."""
+    down, grew = set(), True
+    while grew:
+        grew = False
+        for j, t in first.items():
+            if t["ok"] and j != k and j not in down and t["lenders"] & ({k} | down):
+                down.add(j)
+                grew = True
+    return down
+
+
+@functools.lru_cache(maxsize=None)
+def _clean_lineup(thetas):
+    """frame -> (Hpred, H) of its successful attempt in the clean line-up."""
+    if _TRY_FRAME is None:
+        pytest.skip("volume_scan has no _try_frame")
+    rec = {}
+
+    def try_frame(*args, **kwargs):
+        b = inspect.signature(_TRY_FRAME).bind(*args, **kwargs)
+        out = _TRY_FRAME(*args, **kwargs)
+        h, info = out
+        hp = b.arguments.get("Hpred")
+        if h is not None and not info.get("reason"):
+            rec[b.arguments["k"]] = (None if hp is None else np.array(hp, copy=True), np.array(h, copy=True))
+        return out
+
+    views = [_planar_view(th) for th in thetas]
+    with patch.object(volume_scan, "_try_frame", try_frame):
+        _planar_scan([v[0] for v in views])
+    return rec
+
+
+def _far_h(back_cm):
+    """Photo px -> burst photo px for a camera back_cm further from the planar
+    wall than the photo's, turned like it (as _far_camera)."""
+    k = np.array([[F_PLANAR, 0, LAT_W / 2], [0, F_PLANAR, LAT_H / 2], [0, 0, 1.0]])
+    return k @ (np.eye(3) + np.outer([0.0, 0.0, float(back_cm)], [0.0, 0.0, 1.0]) / PLANAR_D) @ np.linalg.inv(k)
+
+
+@functools.lru_cache(maxsize=None)
+def _fault_scan(thetas, reject=(), joint=(), fail=(), rounds=None, bad_h=None, far_h=None):
+    if _JOINT_POSE is None or _TRY_FRAME is None:
+        pytest.skip("volume_scan has no _joint_pose / _try_frame")
+    tf_params = inspect.signature(_TRY_FRAME).parameters
+    if not {"k", "Hs", "Hpred"} <= set(tf_params):
+        pytest.skip(f"_try_frame's signature changed: {inspect.signature(_TRY_FRAME)}")
+    sub = bad_h if bad_h is not None else (None if far_h is None else far_h[0])
+    clean = _clean_lineup(thetas) if sub is not None else {}
+    if sub is not None and sub not in clean:
+        pytest.skip(f"setup: frame {sub} doesn't line up in the clean scan")
+    log = {"joint": [], "tries": []}
+
+    def joint_pose(*args, **kwargs):
+        b = inspect.signature(_JOINT_POSE).bind(*args, **kwargs)
+        n = len(log["joint"]) + 1
+        if joint:
+            f8 = dict(b.arguments["f8"])
+            corrs = list(b.arguments["corrs"])
+            a = {"Kp": b.arguments["Kp"], "R": b.arguments["R"], "t": b.arguments["t"],
+                 "Kfs": b.arguments["Kfs"], "f8": f8, "corrs": corrs}
+            for k, kind, *xs in joint:
+                if k in f8 and k < len(corrs) and corrs[k] is not None:
+                    _apply(a, k, kind, *xs)
+            b.arguments["f8"], b.arguments["corrs"] = f8, corrs
+        f8, corrs = b.arguments["f8"], b.arguments["corrs"]
+        held = dict(b.arguments.get("held") or {})
+        fit = {j for j in f8 if j < len(corrs) and corrs[j] is not None} - set(held)
+        out = _JOINT_POSE(*b.args, **b.kwargs)
+        for k, lo, hi in reject:
+            if lo <= n and (hi is None or n <= hi) and k < len(corrs) and corrs[k] is not None:
+                out = dict(out)
+                out["rejected"] = {**(out.get("rejected") or {}), k: volume_scan.PLANE_MISFIT_REASON}
+                if isinstance(out.get("poses"), dict):
+                    out["poses"] = {j: p for j, p in out["poses"].items() if j != k}
+        poses = out.get("poses")
+        log["joint"].append({"fit": fit, "held": held, "rejected": dict(out.get("rejected") or {}),
+                             "poses": None if poses is None else set(poses)})
+        return out
+
+    def try_frame(*args, **kwargs):
+        b = inspect.signature(_TRY_FRAME).bind(*args, **kwargs)
+        j, hs = b.arguments["k"], list(b.arguments["Hs"])
+        call = len(log["joint"])
+        offered = [None if x is None else np.array(x, copy=True) for x in hs]
+        if call > 0 and j in fail:
+            out = (None, {"reason": RELINE_FAIL_REASON, "wall_inliers": 0})
+        else:
+            if call == 0 and sub is not None and j != sub:
+                if sub < len(hs) and hs[sub] is not None:
+                    hs[sub] = clean[sub][1].copy()
+                    b.arguments["Hs"] = hs
+                if b.arguments.get("Hpred") is not None and j in clean and clean[j][0] is not None:
+                    b.arguments["Hpred"] = clean[j][0].copy()
+            out = _TRY_FRAME(*b.args, **b.kwargs)
+        if not (isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], dict)):
+            pytest.skip(f"_try_frame returned {type(out).__name__}, not (H, info)")
+        h, info = out
+        ok = h is not None and not info.get("reason")
+        log["tries"].append({"frame": j, "call": call, "Hs": offered,
+                             "H": None if h is None else np.array(h, copy=True), "ok": ok,
+                             "lenders": set(info.get("_lenders") or ())})
+        if call == 0 and j == bad_h and ok:
+            out = (np.full((3, 3), np.nan), info)
+        if call == 0 and far_h is not None and j == far_h[0] and ok:
+            out = (_far_h(far_h[1]), info)
+        return out
+
+    views = [_planar_view(th) for th in thetas]
+    patches = [patch.object(volume_scan, "_joint_pose", joint_pose), patch.object(volume_scan, "_try_frame", try_frame)]
+    if rounds is not None:
+        patches.append(patch.object(volume_scan, "RELINE_ROUNDS", rounds))
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        try:
+            result, diags = _planar_scan([v[0] for v in views]), None
+        except volume_scan.ScanError as e:
+            result, diags = None, e.diagnostics
+    if not log["joint"]:
+        pytest.skip("scan_volume never called _joint_pose")
+    if result is not None:
+        result = json.loads(json.dumps(result))
+        diags = result["frame_diagnostics"]
+    return result, diags, [v[1] for v in views], [v[2] for v in views], log
+
+
+def _assert_reline_order(log, untrusted, what):
+    """Each round, a frame lined up again borrows only from frames that are
+    trusted, have a pose, and aren't still waiting to be lined up again: an
+    offered homography of a frame lined up again in that round must be its
+    new one (so that frame went first); untrusted frames are never offered."""
+    rounds = sorted({t["call"] for t in log["tries"] if t["call"] > 0})
+    for r in rounds:
+        tries = [t for t in log["tries"] if t["call"] == r]
+        pending = {t["frame"] for t in tries}
+        new_h = {}
+        for t in tries:
+            for o, h in enumerate(t["Hs"]):
+                if h is None or o == t["frame"]:
+                    continue
+                assert o not in untrusted, \
+                    f"{what}: frame {t['frame']} lined up again with untrusted frame {o}'s homography"
+                if o in pending:
+                    assert o in new_h and np.array_equal(h, new_h[o]), \
+                        f"{what}: frame {t['frame']} lined up again through frame {o}, which was still " \
+                        f"waiting to be lined up again (offered its old homography)"
+            if t["ok"]:
+                new_h[t["frame"]] = t["H"]
+
+
+def _first_reline_index(log, j):
+    for i, t in enumerate(log["tries"]):
+        if t["call"] > 0 and t["frame"] == j:
+            return i
+    return None
+
+
+# Item 1: second-hand borrowing. On SECOND_HAND's arc the clean line-up's
+# lenders (seen at run time) are 1<-0, 2<-{0,1}, 3<-{1,2}, 4<-{2,3},
+# 5<-{3,4}: with frame 1 rejected, 2 and 3 borrowed from it directly, 4 and 5
+# only through frames that borrowed from it (5 only through 3 and 4). Every one
+# of them is lined up again, lenders first, whether the lender (frame 3) is
+# kept or dropped when lined up again; none is tainted (one round covers every
+# depth); frame 0 borrowed nothing and isn't.
+SECOND_HAND = ((6, 12, 18, 24, 30, 34), 1, 3)   # (arc, rejected frame A, lender B)
+
+
+@pytest.mark.parametrize("lender_kept", [True, False], ids=["lender_kept", "lender_dropped"])
+def test_7c1b_second_hand_borrowers_are_lined_up_again(lender_kept):
+    thetas, a, b = SECOND_HAND
+    fail = () if lender_kept else (b,)
+    result, diags, base, turn, log = _fault_scan(thetas, reject=((a, 1, None),), fail=fail)
+    first = _first_tries(log)
+    down = _downstream(first, a)
+    direct = {j for j, t in first.items() if t["ok"] and a in t["lenders"]}
+    second = down - direct
+    assert b in direct and second and any(b in first[c]["lenders"] for c in second), \
+        f"setup: no frame borrowed from frame {b} without borrowing from frame {a}: " \
+        f"{ {j: sorted(t['lenders']) for j, t in first.items()} }"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[a]["used"] is False and by[a].get("reason") == PLANE_MISFIT_TEXT, by[a]
+    for j in sorted(down):
+        e = by[j]
+        assert e.get("relined") is True, \
+            f"frame {j} borrowed from frame {a} {'directly' if j in direct else 'second-hand'}, not relined: {e}"
+        assert e.get("reason") != TAINTED_TEXT, f"frame {j} tainted, though one round covers every depth: {e}"
+    for j in set(range(len(thetas))) - down - {a}:
+        assert by[j].get("relined") is not True, f"frame {j} borrowed nothing from frame {a}'s chain, yet relined"
+    if not lender_kept:
+        assert by[b]["used"] is False and by[b].get("reason") == RELINE_FAIL_REASON, by[b]
+    # Lenders go first.
+    for j in down:
+        ij = _first_reline_index(log, j)
+        assert ij is not None, f"frame {j} never lined up again"
+        for lender in first[j]["lenders"] & down:
+            il = _first_reline_index(log, lender)
+            assert il is not None and il < ij, \
+                f"frame {j} lined up again before its lender {lender} (tries {il} vs {ij})"
+    _assert_reline_order(log, {a} | set(fail), "second-hand")
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+    if result is not None:
+        assert result["frames_used"] == sum(e["used"] for e in diags), diags
+
+
+def _assert_tainted_out_of_the_fit(log, tainted, what):
+    last = log["joint"][-1]
+    for j in tainted:
+        assert j not in last["fit"], f"{what}: tainted frame {j} is in the last joint fit ({sorted(last['fit'])})"
+        assert last["poses"] is None or j not in last["poses"], \
+            f"{what}: tainted frame {j} has a pose from the last joint fit (taken back?)"
+
+
+def _assert_taint_reruns_keep_rejections(log, what):
+    """After RELINE_ROUNDS, the taint reruns (the joint fits after the last
+    re-line round) keep every frame rejected by the fit before them out of
+    the fit and don't offer it back: it isn't held (held frames are offered
+    back) and gets no pose."""
+    last_round = max((t["call"] for t in log["tries"] if t["call"] > 0), default=0)
+    for i in range(last_round + 1, len(log["joint"])):
+        prev, cur = log["joint"][i - 1], log["joint"][i]
+        for r in prev["rejected"]:
+            assert r not in cur["fit"] and r not in cur["held"], \
+                f"{what}: taint rerun {i + 1} put frame {r}, rejected before it, back in the fit or held: " \
+                f"fit {sorted(cur['fit'])}, held {cur['held']}"
+            assert cur["poses"] is None or r not in cur["poses"], \
+                f"{what}: taint rerun {i + 1} took back frame {r}, rejected before it"
+
+
+# Fix (a) and review item 2: RELINE_ROUNDS 0, frame 2 rejected. Frames 3 and 4
+# borrowed from it, frame 5 only from them: all are still borrowing from an
+# untrusted frame when the rounds run out, so all get TAINTED_REASON (5 as a
+# borrower of tainted frames), none was lined up again, and none is in the
+# last joint fit.
+def test_7c1b_tainted_frames_and_their_borrowers_dont_shape_the_final_fit():
+    thetas, _, _ = SECOND_HAND
+    a = 2
+    result, diags, base, turn, log = _fault_scan(thetas, reject=((a, 1, None),), rounds=0)
+    assert not any(t["call"] > 0 for t in log["tries"]), "RELINE_ROUNDS 0, yet frames were lined up again"
+    first = _first_tries(log)
+    down = _downstream(first, a)
+    assert any(a not in first[j]["lenders"] for j in down), \
+        f"setup: every borrower borrowed from frame {a} directly: {down}"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    for j in sorted(down):
+        e = by[j]
+        assert e["used"] is False and e.get("reason") == TAINTED_TEXT, \
+            f"frame {j} borrowed from rejected frame {a} (at any depth), RELINE_ROUNDS 0: {e}"
+        assert e.get("relined") is not True, e
+    for j in set(range(len(thetas))) - down - {a}:
+        assert by[j]["used"] is True, f"frame {j} borrowed nothing from frame {a}'s chain: {by[j]}"
+    _assert_tainted_out_of_the_fit(log, down, "RELINE_ROUNDS 0")
+    _assert_taint_reruns_keep_rejections(log, "RELINE_ROUNDS 0")
+    if result is not None:
+        assert result["frames_used"] == sum(e["used"] for e in diags) == len(thetas) - 1 - len(down), diags
+        for e in diags:
+            if e["used"]:
+                _assert_within_ac6(e, base, turn)
+
+
+# Fix (a), after lining up again: RELINE_ROUNDS 1. Frame 1 is rejected by
+# every fit; frame 3 (lined up again in round 1, and lending there) is
+# rejected from the rerun on, so when the rounds run out the frames lined up
+# again through frame 3 still borrow from an untrusted frame: TAINTED_REASON
+# with relined: true, and their own borrowers tainted too; none is in the last
+# joint fit, and the reason text is exact.
+def test_7c1b_frames_relined_through_a_frame_rejected_later_are_tainted():
+    thetas, a, b = SECOND_HAND
+    result, diags, base, turn, log = _fault_scan(thetas, reject=((a, 1, None), (b, 2, None)), rounds=1)
+    rel = {}
+    for t in log["tries"]:
+        if t["call"] == 1 and t["ok"]:
+            rel[t["frame"]] = t
+    assert rel, "setup: nothing was lined up again in round 1"
+    first = _first_tries(log)
+    current = {j: (rel[j]["lenders"] if j in rel else first[j]["lenders"]) for j in first if first[j]["ok"]}
+    tainted, grew = set(), True
+    while grew:
+        grew = False
+        for j, lenders in current.items():
+            if j not in tainted and j not in (a, b) and lenders & ({a, b} | tainted):
+                tainted.add(j)
+                grew = True
+    assert any(j in rel for j in tainted), \
+        f"setup: no frame lined up again in round 1 borrowed from frame {b}: " \
+        f"{ {j: sorted(t['lenders']) for j, t in rel.items()} }"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    for j in sorted(tainted):
+        e = by[j]
+        assert e["used"] is False and e.get("reason") == TAINTED_TEXT, \
+            f"frame {j} still borrows from rejected frame {a} or {b} after RELINE_ROUNDS 1: {e}"
+        if j in rel:
+            assert e.get("relined") is True, f"frame {j} was lined up again, but relined isn't true: {e}"
+    _assert_tainted_out_of_the_fit(log, tainted, "RELINE_ROUNDS 1")
+    _assert_taint_reruns_keep_rejections(log, "RELINE_ROUNDS 1")
+    assert by[b]["used"] is False and by[b].get("reason") == PLANE_MISFIT_TEXT, by[b]
+    for e in diags:
+        if e["used"]:
+            assert e["frame"] not in tainted | {a, b}, e
+            _assert_within_ac6(e, base, turn)
+
+
+# After RELINE_ROUNDS (7c-1b review): the taint reruns don't offer back the
+# frames rejected so far. RELINE_ROUNDS 0; frame 2 (a good frame) is rejected
+# by the first fit only, so the real guard would take it back if offered.
+# Its borrowers are tainted through it, so it must stay out, with its reason:
+# otherwise it would be used while they stay tainted through it.
+def test_7c1b_taint_reruns_dont_offer_back_the_frames_rejected_so_far():
+    thetas, _, _ = SECOND_HAND
+    a = 2
+    result, diags, base, turn, log = _fault_scan(thetas, reject=((a, 1, 1),), rounds=0)
+    assert len(log["joint"]) >= 2, f"setup: no taint rerun ({len(log['joint'])} joint fit)"
+    down = _downstream(_first_tries(log), a)
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[a]["used"] is False and by[a].get("reason") == PLANE_MISFIT_TEXT, \
+        f"frame {a}, rejected before the taint reruns, came back: {by[a]}"
+    for j in sorted(down):
+        assert by[j]["used"] is False and by[j].get("reason") == TAINTED_TEXT, by[j]
+    _assert_taint_reruns_keep_rejections(log, "RELINE_ROUNDS 0, rejected once")
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+
+
+# Item 6 through scan_volume: frame 2's correspondences and 8-DoF pose (on
+# every joint fit) are those of a camera 600 cm back. The real guard drops it
+# with BASELINE_LONG_REASON, and its entry shows the shared-plane baseline it
+# was judged on (~600 cm, never under MAX_BASELINE_CM). It is untrusted, so the
+# frames that borrowed from it (at any depth) are lined up again without it;
+# with RELINE_ROUNDS 2 none is left tainted.
+def test_7c1b_frame_too_far_from_the_photo_is_untrusted():
+    thetas, _, _ = SECOND_HAND
+    k = 2
+    result, diags, base, turn, log = _fault_scan(thetas, joint=((k, "far", 600.0),))
+    assert log["joint"][0]["rejected"].get(k) == BASELINE_LONG_TEXT, \
+        f"the first joint fit's guard didn't drop frame {k} as 'baseline too long': {log['joint'][0]['rejected']}"
+    first = _first_tries(log)
+    down = _downstream(first, k)
+    assert down, f"setup: nothing borrowed from frame {k}"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[k]["used"] is False and by[k].get("reason") == BASELINE_LONG_TEXT, by[k]
+    assert by[k].get("relined") is not True, by[k]
+    b = by[k].get("baseline_cm")
+    assert _is_num(b) and b > volume_scan.MAX_BASELINE_CM and abs(b - 600.0) <= 30.0, \
+        f"'baseline too long' entry shows baseline_cm {b!r}, want the shared-plane ~600 cm: {by[k]}"
+    for j in sorted(down):
+        assert by[j].get("relined") is True and by[j].get("reason") != TAINTED_TEXT, \
+            f"frame {j} borrowed from frame {k}, too far from the photo: {by[j]}"
+    _assert_reline_order(log, {k}, "baseline too long")
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
+
+
+# Item 7: frame 2 lines up (its own attempt passes), but with a homography
+# whose pose isn't finite (NaN). It gets "bad pose" and is untrusted: the
+# frames that borrowed its matches are lined up again without it (relined,
+# not tainted, with RELINE_ROUNDS 2).
+def test_7c1b_frame_with_a_non_finite_pose_is_untrusted():
+    thetas, _, _ = SECOND_HAND
+    k = 2
+    result, diags, base, turn, log = _fault_scan(thetas, bad_h=k)
+    first = _first_tries(log)
+    down = _downstream(first, k)
+    assert down, f"setup: nothing borrowed from frame {k}"
+    assert k not in log["joint"][0]["fit"], f"frame {k} with a NaN pose entered the joint fit"
+    _assert_diagnostics(diags, len(thetas))
+    by = _by_frame(diags)
+    assert by[k]["used"] is False and by[k].get("reason") == BAD_POSE_TEXT, by[k]
+    for j in sorted(down):
+        assert by[j].get("relined") is True and by[j].get("reason") != TAINTED_TEXT, \
+            f"frame {j} borrowed from frame {k}, whose pose isn't finite: {by[j]}"
+    _assert_reline_order(log, {k}, "bad pose")
+    for e in diags:
+        if e["used"]:
+            _assert_within_ac6(e, base, turn)
 
 
 # ---------------------------------------------------------------------------

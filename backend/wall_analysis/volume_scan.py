@@ -149,6 +149,8 @@ WALL_PLANE_DISAGREE_DEG = 8.0
 FEW_PLANE_INLIERS_REASON = "pose check: too few inliers on the shared wall plane"
 PLANE_MISFIT_REASON = "pose check: the pose doesn't fit the shared wall plane"
 TAINTED_REASON = "pose check: lined up through a frame that was rejected"
+OFFER_BACK_REASON = "pose check: taking it back made another frame fail the shared wall plane"
+BASELINE_LONG_REASON = "baseline too long"
 #High-pass for the wall check (sigma, px at FEATURE_SCALE): lighting changes
 #between views, texture doesn't.
 NCC_HIGHPASS_SIGMA = 6.0
@@ -323,7 +325,7 @@ def _rot(v) -> np.ndarray:
     return cv2.Rodrigues(np.asarray(v, np.float64).reshape(3, 1))[0]
 
 
-def _joint_pose(Kp, R, t, Kfs, f8, corrs):
+def _joint_pose(Kp, R, t, Kfs, f8, corrs, held=None):
     """Slice 7d: one wall plane for the whole scan and a rigid pose for every
     lined-up frame, fitted together to the line-up's wall inliers.
 
@@ -335,14 +337,26 @@ def _joint_pose(Kp, R, t, Kfs, f8, corrs):
 
     `f8` maps frame index -> that frame's pose decomposed from its 8-DoF
     homography (the start); `corrs` holds each frame's inliers (photo px,
-    frame px). Returns a dict. `rejected` {k: reason} always holds: a frame
-    the guard rejected stays rejected even when no fit comes out. With a fit:
-    the photo's new R, t (the wall still z = 0), `poses` {k: (R, t) in wall
-    coordinates}, `plane_moved_deg`. Without one (nothing left to fit, the
-    guard still failing with MIN_FRAMES left, or a non-finite fit), `poses`
-    is None and the frames not rejected keep their own 8-DoF poses. The
-    guard drops the worst frame, refits, and repeats; dropped frames that
-    pass the final fit are taken back."""
+    frame px). `held` {k: reason}: rejections carried in from an earlier fit;
+    those frames start outside the fit and are offered back (slice 7c-1b).
+
+    The guard drops the worst frame, refits, and repeats. Gross frames (a
+    pose far from its homography's, or more than MAX_BASELINE_CM from the
+    photo) go before frames that only lost inliers. Then every dropped frame
+    (last dropped first), and then every held one, is offered back. It's
+    kept only if the refit with it passes the guard for every frame. If not,
+    its reason is the one its own offer-back check gave it, or
+    OFFER_BACK_REASON when another frame failed instead.
+
+    Returns a dict. `rejected` {k: reason} and `baseline_cm` (the
+    shared-plane baseline of each frame rejected as too far) always hold.
+    With a fit: the photo's new R, t (the wall still z = 0), `poses`
+    {k: (R, t) in wall coordinates}, `plane_moved_deg`. Without one (nothing
+    left to fit, the guard still failing with MIN_FRAMES left, or a
+    non-finite fit), `poses` is None. Then frames this call dropped for too
+    few inliers aren't rejected, gross ones stay rejected, and every frame
+    not rejected keeps its own 8-DoF pose."""
+    held = held or {}
     side = np.sign(float((R.T @ t)[2])) or 1.0
     off = abs(float((R.T @ t)[2]))
     n0 = R @ np.array([0.0, 0.0, 1.0]) * side
@@ -357,11 +371,26 @@ def _joint_pose(Kp, R, t, Kfs, f8, corrs):
         return _rot(w[0] * e1 + w[1] * e2) @ n0
 
     rejected = {}
-    no_fit = {"rejected": rejected, "poses": None}
-    ks = [k for k in sorted(f8) if corrs[k] is not None and len(corrs[k][0]) >= MIN_WALL_INLIERS]
+    fittable = {k for k in f8 if corrs[k] is not None and len(corrs[k][0]) >= MIN_WALL_INLIERS}
+    ks = [k for k in sorted(f8) if k not in held and k in fittable]
     for k in sorted(f8):
         if k not in ks:
-            rejected[k] = FEW_PLANE_INLIERS_REASON
+            rejected[k] = held.get(k, FEW_PLANE_INLIERS_REASON)
+    offer = [k for k in sorted(held, reverse=True) if k in fittable]
+    dropped = {}   # k -> why, in drop order
+    long_cm = {}   # shared-plane baselines of frames rejected as too long
+
+    def no_fit():
+        #The fits were abandoned. A frame dropped for too few inliers may only
+        #have lost them to a gross frame, so it comes back; a gross frame
+        #(misfit, too far) stays out (human, 2026-12-01).
+        for k, why in dropped.items():
+            if why == FEW_PLANE_INLIERS_REASON:
+                rejected.pop(k, None)
+            else:
+                rejected[k] = why
+        rejected.update({k: why for k, why in held.items() if k in f8})
+        return {"rejected": rejected, "poses": None, "baseline_cm": long_cm}
 
     def fit(ks):
         """The plane (w) and each frame's rigid pose (q) fitted together, and
@@ -438,10 +467,13 @@ def _joint_pose(Kp, R, t, Kfs, f8, corrs):
 
     def check(ks, q, sel):
         """The guard against gross errors: frames whose rigid pose is far from
-        their own homography's, or with too few inliers on the shared plane.
-        [(misfit?, how bad, k, reason)]: misfits rank first (a gross frame
-        can cost a good one its inliers, not the other way round); within a
-        kind, the furthest past its limit."""
+        their own homography's or more than MAX_BASELINE_CM from the photo,
+        or with too few inliers on the shared plane.
+        [(gross?, how bad, k, reason)]: gross frames rank first (a gross
+        frame can cost a good one its inliers, not the other way round).
+        Within the gross ones, the furthest past its limit (the larger of
+        the turn and centre ratios, or baseline / MAX_BASELINE_CM); within
+        the few-inlier ones, the largest fraction of its correspondences lost."""
         bad = []
         for k in ks:
             #Compare the poses themselves, not the sizes of their turns and
@@ -454,39 +486,60 @@ def _joint_pose(Kp, R, t, Kfs, f8, corrs):
             turn_diff = float(np.degrees(np.arccos(np.clip((np.trace(dR) - 1) / 2, -1.0, 1.0))))
             centre_diff = float(np.linalg.norm(Rrel.T @ trel - R8.T @ t8))
             centre_lim = max(JOINT_MAX_BASELINE_DIFF_CM, JOINT_MAX_BASELINE_DIFF_FRAC * f8[k]["baseline_cm"])
-            if turn_diff > JOINT_MAX_TURN_DIFF_DEG or centre_diff > centre_lim:
+            baseline = float(np.linalg.norm(Rrel.T @ trel))
+            #Written as "not within" so a non-finite pose counts as a misfit.
+            if not (turn_diff <= JOINT_MAX_TURN_DIFF_DEG and centre_diff <= centre_lim):
                 how = max(turn_diff / JOINT_MAX_TURN_DIFF_DEG, centre_diff / centre_lim)
                 bad.append((True, how if np.isfinite(how) else np.inf, k, PLANE_MISFIT_REASON))
+            elif baseline > MAX_BASELINE_CM:
+                bad.append((True, baseline / MAX_BASELINE_CM, k, BASELINE_LONG_REASON))
             elif sel[k].sum() < MIN_WALL_INLIERS:
                 bad.append((False, 1.0 - float(sel[k].mean()), k, FEW_PLANE_INLIERS_REASON))
         return bad
 
+    def reject(b):
+        _gross, how, k, why = b
+        rejected[k] = why
+        if why == BASELINE_LONG_REASON:  # so the diagnostics show the baseline that was too long
+            long_cm[k] = how * MAX_BASELINE_CM
+        else:
+            long_cm.pop(k, None)
+
     #Slice 7c-1: one frame is dropped per pass (the worst), then the rest are
     #refitted, so a gross frame can't drag a good one over the limits with it.
     #Dropping stops at MIN_FRAMES; then there's no fit (the rest keep their
-    #own poses). Frames dropped along the way are offered back at the end.
-    dropped = []
+    #own poses). Frames dropped along the way, then held ones, are offered
+    #back at the end (slice 7c-1b).
     while True:
         if not ks:
-            return no_fit
+            return no_fit()
         w, q, sel = fit(ks)
         bad = check(ks, q, sel)
         if not bad:
             break
         if len(ks) <= MIN_FRAMES:
-            return no_fit
-        _m, _how, k, why = max(bad, key=lambda b: (b[0], b[1], -b[2]))
-        rejected[k] = why
+            return no_fit()
+        worst = max(bad, key=lambda b: (b[0], b[1], -b[2]))
+        k = worst[2]
+        reject(worst)
+        dropped[k] = worst[3]
         ks.remove(k)
-        dropped.append(k)
-    for k in reversed(dropped):
+    for k in [*reversed(dropped), *offer]:
         trial = sorted(ks + [k])
         w2, q2, sel2 = fit(trial)
-        if not check(trial, q2, sel2):
+        fails = check(trial, q2, sel2)
+        if not fails:
             ks, w, q, sel = trial, w2, q2, sel2
             del rejected[k]
+            long_cm.pop(k, None)
+        else:
+            own = [b for b in fails if b[2] == k]
+            if own:
+                reject(own[0])
+            else:
+                rejected[k] = OFFER_BACK_REASON
     if not np.all(np.isfinite(w)) or not all(np.all(np.isfinite(q[k])) for k in ks):
-        return no_fit
+        return no_fit()
     n = normal(w)
     ax = np.cross(n0, n)
     sa = float(np.linalg.norm(ax))
@@ -496,7 +549,7 @@ def _joint_pose(Kp, R, t, Kfs, f8, corrs):
     for k in ks:
         Rrel, trel = _rot(q[k][:3]), q[k][3:]
         poses[k] = (Rrel @ Rp, Rrel @ tp + trel)
-    return {"R": Rp, "t": tp, "poses": poses, "rejected": rejected,
+    return {"R": Rp, "t": tp, "poses": poses, "rejected": rejected, "baseline_cm": long_cm,
             "plane_moved_deg": float(np.degrees(np.arctan2(sa, float(n0 @ n))))}
 
 
@@ -1017,23 +1070,60 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
             fp = _pose_from_h(Kp, Kfs[k], R, t, Hs[k])
             if np.isfinite(fp["baseline_cm"]) and np.isfinite(fp["turn_deg"]) and np.all(np.isfinite(fp["t"])):
                 f8[k] = fp
-    #One wall plane and a rigid pose per frame, fitted together (slice 7d).
-    #Without a fit (too little to go on), each frame keeps its own pose.
-    joint = _joint_pose(Kp, R, t, Kfs, f8, corrs) if f8 else {"rejected": {}, "poses": None}
-    #Slice 7c-1: a frame that borrowed matches from a frame the guard then
-    #rejected is lined up again without them (or dropped), and the joint fit
-    #rerun. The rejected frame's matches came through its wrong homography.
-    #`bad`: frames whose homography can't be trusted (rejected by the guard,
-    #or dropped when lined up again); taint spreads to anyone who borrowed.
-    bad = set(joint["rejected"])
+    #Untrusted homographies (slice 7c-1b): a pose that isn't finite, a frame
+    #dropped when lined up again, one left out of the fit for good
+    #(`excluded`), and whatever the joint fit rejected (the guard, or
+    #baseline too long).
+    nonfinite = {k for k in range(len(frames)) if Hs[k] is not None and k not in f8}
+    dropped, excluded, long_cm = set(), {}, {}
+
+    def joint_fit(held):
+        #Slice 7d's joint fit, without the excluded frames. Without a fit each
+        #frame keeps its own 8-DoF pose, so its baseline is checked here.
+        use = {k: v for k, v in f8.items() if k not in excluded}
+        j = _joint_pose(Kp, R, t, Kfs, use, corrs, held) if use else {"rejected": {}, "poses": None}
+        long_cm.update(j.get("baseline_cm", {}))
+        if j["poses"] is None:
+            for k, fp in use.items():
+                if k not in j["rejected"] and fp["baseline_cm"] > MAX_BASELINE_CM:
+                    j["rejected"][k] = BASELINE_LONG_REASON
+        return j
+
+    def untrusted(j):
+        return nonfinite | dropped | set(excluded) | set(j["rejected"])
+
+    def spread(bad):
+        """Frames to line up again: ones that borrowed from an untrusted frame,
+        or from a frame that is itself being lined up again (down the chain)."""
+        out, grew = set(), True
+        while grew:
+            grew = False
+            for k in f8:
+                if k not in bad and k not in out and lenders[k] & (bad | out):
+                    out.add(k)
+                    grew = True
+        return out
+
+    joint = joint_fit({})
+    #Slice 7c-1: a frame that borrowed matches from an untrusted frame is
+    #lined up again without them (or dropped), and the joint fit rerun; the
+    #untrusted frame's matches came through its wrong homography. Slice
+    #7c-1b: its own borrowers too, all the way down the chain, lenders first.
     for _ in range(RELINE_ROUNDS):
-        tainted = [k for k in sorted(f8) if k not in bad and lenders[k] & bad]
-        if not tainted:
+        bad = untrusted(joint)
+        redo = spread(bad)
+        if not redo:
             break
         #Lend only from trusted frames: not bad, not waiting to be lined up
         #again, with a pose. A frame lined up again lends from then on.
-        Hs_ok = [H if (j in f8 and j not in bad and j not in tainted) else None for j, H in enumerate(Hs)]
-        for k in tainted:
+        Hs_ok = [H if (j in f8 and j not in bad and j not in redo) else None for j, H in enumerate(Hs)]
+        #Lenders first, so a frame lined up again can lend to its borrowers.
+        #`spread` took in every frame borrowing (at any depth) from one in
+        #`redo`, so no trusted frame does, and a frame lined up again borrows
+        #only from trusted ones: no cycle within `redo`, and `min` finds one.
+        while redo:
+            k = min(k for k in redo if not lenders[k] & redo)
+            redo.discard(k)
             H, more = _try_frame(ctx, k, Hs[k], Hs_ok)
             more.pop("_link", None)
             corr, lent = more.pop("_corr", None), more.pop("_lenders", set())
@@ -1042,7 +1132,7 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                                   and np.all(np.isfinite(fp["t"]))):
                 Hs[k], corrs[k] = None, None
                 f8.pop(k)
-                bad.add(k)
+                dropped.add(k)
                 more["reason"] = more.get("reason") or "bad pose"
             else:
                 Hs[k], corrs[k], lenders[k], f8[k] = H, corr, set(lent), fp
@@ -1052,18 +1142,19 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
             #served_as_link) describe the original line-up (spec, 7c-1).
             lineup[k] = {"wall_matches": lineup[k]["wall_matches"], **more,
                          "linked_from": lineup[k].get("linked_from"), "relined": True}
-        #Refit without the frames already rejected (their homographies are
-        #the reason for all this), and keep their rejections.
-        prior = dict(joint["rejected"])
-        rest = {k: v for k, v in f8.items() if k not in prior}
-        joint = _joint_pose(Kp, R, t, Kfs, rest, corrs) if rest else {"rejected": {}, "poses": None}
-        joint["rejected"] = {**prior, **joint["rejected"]}
-        bad |= set(joint["rejected"])
-    else:
-        #Out of rounds: a frame still borrowing from an untrusted one isn't used.
-        for k in sorted(f8):
-            if k not in bad and k not in joint["rejected"] and lenders[k] & bad:
-                joint["rejected"][k] = TAINTED_REASON
+        #Refit. The frames already rejected start outside the fit (their
+        #homographies are the reason for all this) and are offered back.
+        joint = joint_fit(joint["rejected"])
+    #Out of rounds: a frame still borrowing from an untrusted one isn't used,
+    #nor are its borrowers, and the fit is rerun without them, until none is
+    #left (each pass takes at least one frame out, so it ends). The frames
+    #rejected so far stay out too, not offered back: taking a lender back
+    #would leave its borrowers tainted through a frame that ends up used.
+    while redo := spread(untrusted(joint)):
+        excluded.update(joint["rejected"])
+        excluded.update(dict.fromkeys(redo, TAINTED_REASON))
+        joint = joint_fit({})
+    joint["rejected"].update(excluded)
     plane_moved = None
     if joint["poses"] is not None:
         R, t = joint["R"], joint["t"]
@@ -1078,7 +1169,8 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                 info["reason"] = "bad pose"
             elif k in joint["rejected"]:
                 info["reason"] = joint["rejected"][k]
-                info.update(baseline_cm=round(f8[k]["baseline_cm"], 1), turn_deg=round(f8[k]["turn_deg"], 1))
+                info.update(baseline_cm=round(long_cm.get(k, f8[k]["baseline_cm"]), 1),
+                            turn_deg=round(f8[k]["turn_deg"], 1))
             elif joint["poses"] is None:
                 fp = f8[k]
             else:
@@ -1086,14 +1178,13 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                 Rrel = Rf @ R.T
                 fp = {"R": Rf, "t": tf, "baseline_cm": float(np.linalg.norm(-R.T @ t + Rf.T @ tf)),
                       "turn_deg": float(np.degrees(np.arccos(np.clip((np.trace(Rrel) - 1) / 2, -1.0, 1.0))))}
-            if fp is None:
-                pass
-            elif not (np.isfinite(fp["baseline_cm"]) and np.isfinite(fp["turn_deg"])):
-                info["reason"] = "bad pose"
-            else:
+            #fp is finite here: f8 holds only finite poses, and _joint_pose
+            #returns no fit when its poses aren't finite.
+            if fp is not None:
                 info.update(baseline_cm=round(fp["baseline_cm"], 1), turn_deg=round(fp["turn_deg"], 1))
-                if not MIN_BASELINE_CM <= fp["baseline_cm"] <= MAX_BASELINE_CM:
-                    info["reason"] = "baseline too short" if fp["baseline_cm"] < MIN_BASELINE_CM else "baseline too long"
+                #Too long was rejected above (the guard, or joint_fit).
+                if fp["baseline_cm"] < MIN_BASELINE_CM:
+                    info["reason"] = "baseline too short"
                 else:
                     small = cv2.resize(grays[k], None, fx=SWEEP_SCALE, fy=SWEEP_SCALE,
                                        interpolation=cv2.INTER_AREA).astype(np.float32)
