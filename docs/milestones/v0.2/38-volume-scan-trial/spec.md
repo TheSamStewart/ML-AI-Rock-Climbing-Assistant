@@ -367,3 +367,24 @@ Slices 5–7 may be re-ordered once slice 4's numbers are in. Fallbacks if they 
     - **Risks:** holds, chalk and panel seams also make straight lines, and a ridge behind a hold can be missed.
     - **No climber tapping** (human, 2026-12-01): the scan must find faces without the climber marking the volume. Tapping the peak, the corners or a shape is ruled out as a fallback. If the ridge method can't cope, the agent stops and reports back with other options.
     - **Rejected for now:** a pretrained segmentation model (a large new dependency and a running cost), and pausing outlines until after trial 2.
+    - **How it's built: option A** (human, 2026-12-04, at `/start-slice 7c-2b`):
+      1. **2D ridges:** OpenCV's line-segment detector on the full-resolution photo inside the outline, pulled in a few pixels. Collinear pieces are joined across short gaps (a hold). A line is kept only if it starts at a simplified outline corner or meets a kept line, repeated until nothing new joins.
+      2. **Stop 1, a hard gate:** the kept ridges are drawn on all 7 trial-1 scans for the human. Steps 3–4 aren't built until the human says they're on the real ridges. If they're mostly wrong, the agent stops and reports options.
+      3. **Lift:** ridges meet at nodes. A node at an outline corner is on the wall (h = 0). Each other node's height is searched over 0–`H_MAX_CM`, scored by how well its ridges, projected into every lined-up burst photo, land on edges there (gradient across the line, and its direction). Nodes are refined in turn. A ridge whose best height isn't clearly better than the rest is marked unreliable.
+      4. **Faces:** the kept ridges cut the outline into pieces. Each piece with a base edge and a reliable ridge is a face whose plane is fitted through its base edge and lifted ridges, with the piece as its outline and `method: "ridge"` (the app ignores `method`). A piece with no reliable ridge keeps today's base-edge face. Surface faces come only from pieces with no ridge face.
+      - **Rejected:** B, heights from the dense sweep along each ridge (the same data behind today's ~13° error); C, ridges where today's planes meet, snapped to 2D lines (the outlines improve but the angles don't).
+      - **Faces bounded only by ridges** (a box's front, the pentagon's centre) stay in 7c-3 (human, 2026-12-04).
+      - **Step 1 changed: ridges from a region fit, not line detection** (human, 2026-12-04, at stop 1).
+        - **Why:** four line-detection prototypes failed on the trial scans. They missed bends, gave duplicates, lines too long or too short, and nothing on the pentagons; making them more sensitive made false lines snowball.
+        - **How:** the outline's convex hull (hold notches filled) gives the corners. Inner points form a chain (pyramid, wedge, bent ridge) or a ring (a centre face). Each corner joins one inner point, in order round the outline, and that defines the faces. The points are placed so each face's brightness fits a smooth plane best. Extra points must clearly earn their place, and a fit that barely beats one flat face is marked uncertain, keeping today's faces.
+        - **Evidence:** 104222's apex and three ridges were confirmed by the human.
+      - **Region-fit baseline on the local set** (judged by the human, 2026-12-04; 12 photos, 11 volumes):
+        - **Right (2):** 103832 and 104222.
+        - **Almost (4):** 103720 (the hexagonal ridge's left apex is missed); 110448 (the left apex isn't linked to its wall corner); 113654 (2 front apexes missed); V02_B (the wrong volume was picked, and its left side was missed).
+        - **Wrong (6):** 111637 and 111917 (the pentagons; 111917 should have six apexes); V01_B (middle apex); V03_A (bolt holes taken as apexes, and its photo A has hand-drawn lines); V04_A (fitted the volume stacked on top); V05_A (one apex found, plus duplicate lines).
+        - **Notes:** the prototype is `region_fit.py` (scratch, not in the repo). The "almost" failures are mostly the search (a second apex or link missed); the wrong ones are shapes outside the model, stacked volumes and low contrast.
+      - **Accuracy target for step 1** (human, 2026-12-04): right ridges on at least 90% of volumes. It's checked first on the 10–11 local volumes (the trial scans and V01–V05); if accurate there, on a Roboflow export of #37's VOLUME labels (about 50 volumes, tuned on about 15 and judged once on the rest). The human judges each volume's ridges right or wrong.
+      - **Done when:**
+        - The human's overlay notes are addressed on all 7 replays.
+        - AC 1 and AC 7 hold, and AC 6 is unchanged.
+        - Trial-1 face error is reported against 7c-2's (median 12.6°, max 27.3°), with the counts of ridge-built and fallback faces, overlap, coverage and the extra time per scan.

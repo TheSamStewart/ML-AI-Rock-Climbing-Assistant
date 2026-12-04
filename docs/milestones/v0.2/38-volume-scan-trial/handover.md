@@ -18,12 +18,12 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
 | 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
 | 7c-2 | Face outlines, approach A (7c items 6, 7; items 1–3 moved to 7c-2b after approach A's outlines were judged not good enough, human 2026-12-01) | ✅ Done 2026-12-04 (item 6: sweep counts a height only where half the frames that see the pixel see it; item 7: flat region gives no faces; the wedge/arc test passes; replay AC 6 6/7, AC 7 4/4, median 12.6°, max 27.3°) |
-| 7c-2b | **Next.** Ridge outlines: ridges as straight lines in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ☐ To do |
+| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: stopped at stop 1 (2D ridges). Region fit 2/12 right; learned faces proposed; **4 questions for the human** (see the newest Slice log entry) |
 | 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01). The last code slice, after 7c-3 (human, 2026-12-04) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** review 7c-1b and 7c-2 and `/checkpoint`; 7c-2b is approved to start (human, 2026-12-04). Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
+**Needs from the human:** answer 7c-2b's 4 questions (learned faces: where the 800-image volume retrain set is; a separate face model or a class in the detector; SAM weights for pre-labelling; what 7c-2b builds meanwhile). They're in the newest Slice log entry. Also review 7c-1b and 7c-2 (committed). Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -87,6 +87,64 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 7c-2b (in progress): stop 1, finding ridges in 2D
+
+**Status:** Blocked on the human's 4 questions below. Nothing is built in the repo yet: only `spec.md` changed (the 7c-2b decisions). Uncommitted.
+
+**What changed**
+- `spec.md`, 7c-2b decisions:
+  - "How it's built: option A"
+  - "Step 1 changed: ridges from a region fit"
+  - the region-fit baseline
+  - the accuracy target (≥ 90% of volumes)
+- **Prototypes, scratch only, not in the repo:** these files live in the session scratchpad (`C:\Users\samst\AppData\Local\Temp\claude\s\718553591330\scratchpad\`), which a reboot or cleanup can clear. The review sheets are `stop1_region\_sheet_1.jpg` and `_sheet_2.jpg`.
+  - `ridges_proto.py`: LSD line detection.
+  - `ridges_proto2.py`: line search from corners plus a Radon of step signs.
+  - `ridges_proto3.py`: chained rays.
+  - `apex_fit.py`: a pyramid's apex from shading.
+  - `region_fit.py`: corners plus inner points (chain or ring), faces by even shading per face.
+
+**Results**
+- **Line detection (four versions):** it doesn't hold up on real volumes. It missed bends, gave duplicates and lines too long or short, and found nothing on the pentagons. More sensitivity made false lines snowball. The human's notes per scan are in the stop-1 discussion; the main ones: ridges can bend (103720, 103832); outlines should include holds (110448, 113654); derive the lines from the corners.
+- **Region fit**, judged by the human on 12 local photos (11 volumes):
+  - **Right (2):** 103832 and 104222.
+  - **Almost (4):** 103720, 110448, 113654, V02_B.
+  - **Wrong (6):** 111637, 111917, V01_B, V03_A, V04_A, V05_A.
+  - Per-volume notes are in the spec, "Region-fit baseline on the local set".
+- **Datasets found locally:** `C:\Users\samst\Downloads\2000_corrections_corrected.v1i.yolo26.zip` has classes Hold, Marker and Volume: 491 images, 402 of them with volumes, 2,161 volume outlines, including Roboflow-augmented copies. The 800-image volume retrain set isn't on this PC.
+
+**Decisions** (recorded in spec: yes)
+- Step 1 switched from line detection to a region fit (human, 2026-12-04).
+- **Target:** right ridges on at least 90% of volumes, checked on the local volumes, then on a Roboflow export with a held-out set (human, 2026-12-04).
+
+**Questions for the human** (asked 2026-12-04, not answered yet)
+
+**Proposal:** learned faces. A YOLO-seg face model, trained as for #37 with no new package and no running cost, from the human's 800-image volume retrain set, labelled semi-automatically:
+1. SAM proposes faces inside each volume outline, the region fit fills in pyramids and wedges, and both are exported for Roboflow.
+2. The human corrects rather than draws (an estimated 20–40 s per volume, against about 2 min drawing from scratch).
+3. After about 150–200 corrected volumes, a first face model pre-labels the rest.
+4. About 50 held-out volumes, judged right or wrong by the human, give the 90% figure.
+
+The questions:
+1. **Where is the 800-image volume retrain set?** Export it from Roboflow (YOLO segmentation) into Downloads, or give the project name.
+2. **A separate face model on volume crops, or a "face" class added to the detector being retrained?**
+   - Agent's recommendation: separate. Faces get more pixels in a crop, the volume retrain isn't put at risk, and the same images and labelling session feed both.
+   - Cost: about 0.1 s more per scanned volume.
+3. **OK to download SAM's weights** (about 40–150 MB) through Ultralytics? Dev-only, for pre-labelling on the PC, never shipped. No new package.
+4. **What 7c-2b builds while you label:** the agent proposes to pause the 2D step (the region fit stays a prototype) and build the stages needed whatever finds the 2D faces:
+   - lifting faces to 3D with the burst;
+   - face outlines and angles from them.
+
+   They'd be built against the synthetic scenes and the shapes the region fit gets right, and the face model plugs in when trained.
+
+**Known issues / context for the next session**
+- `region_fit.py`'s "almost" failures are mostly the search: a second apex or link is missed. Its wrong ones are shapes outside the model (pentagons with 6 apexes, a volume stacked on another, a dark box) and bolt holes taken as apexes.
+- V01's and V03's photo A, and V02's, have hand-drawn lines: use photo B. For V01–V05 the target volume isn't recorded; the prototype takes the confident VOLUME nearest the photo's centre, which picked the wrong volume on V02.
+- If the pre-labelling goes ahead, the prototypes should move from the scratchpad into the repo (e.g. `backend/experiments/`), since the scratchpad can be cleared.
+- The `#62` cloud agent wasn't started (remote launch unavailable from this session). Its brief is in the scratchpad, `issue62_cloud_prompt.md`.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 7c-2: Face outlines (items 6 and 7; outlines moved to 7c-2b)
 
