@@ -13,6 +13,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`. #62
 1. Review and merge the PR.
 2. Run the comparison below on your next normal slice (AC2–3).
 3. After #38 is done, add the lines under *Notes for the held docs* to `docs/decisions.md`.
+4. Optional: try the Caveman plugin ([JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)) for a week. Compare `/usage` with and without it. It's a user-level install on your machine, not part of the repo (see the slice log, follow-up 5).
 
 ## Rules for agents
 1. At the start of a session, read Status and the newest log entry.
@@ -46,6 +47,28 @@ Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpo
 - `docs/architecture.md`: no change (dev tooling only).
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 1 follow-up 5: Caveman plugin, recorded as an optional trial
+
+**Status:** Complete (docs only).
+
+**What changed**
+- `handover.md`: "Needs from the human" item 4, an optional trial of [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman).
+  - It's a Claude Code plugin that makes Claude reply in short, clipped sentences.
+  - It claims ~75% fewer *output* tokens.
+
+**Decisions**
+- Not added to the repo's `.claude/settings.json`. It's a user-level plugin that applies to every project, and Agents.MD says no new dependencies without asking. Install it yourself:
+  ```bash
+  claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman
+  ```
+- Expect less than the headline figure:
+  - It cuts replies, and most usage is the context re-read each turn.
+  - Its rules add input tokens to every turn.
+- Use it for mechanical sessions, not `/start-slice` options or handover entries, which you need to read clearly.
+- `drona23/claude-token-efficient` was looked at and not recommended: its aggressive profile drops the guards against making things up, and accuracy comes first here.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 1 follow-up 4: project Explore agent on Haiku
 
