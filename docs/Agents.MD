@@ -68,13 +68,34 @@ Easy tasks go to a cheaper model to save usage. Each agent and skill sets its `m
 | Task | Who | Model |
 |---|---|---|
 | Drafting the spec and choosing the issue's main model | `/start-issue` | Opus |
-| Code changes, planning, judging results | main session, `/start-slice`, `/handover` | the spec's **Main model**: Opus for maths (`backend/wall_analysis/`) or coaching, otherwise Sonnet |
-| Designing tests | `tester` | Opus; pass `model: "sonnet"` if the slice touches no maths or coaching |
-| Review | `reviewer` | Opus; pass `model: "sonnet"` if the slice touches no maths or coaching |
+| Code changes, planning, judging results | main session, `/start-slice`, `/handover` | the spec's **Main model** (see *Opus or Sonnet* below) |
+| Designing tests | `tester` | Opus; pass `model: "sonnet"` only if the slice touches no Opus path |
+| Review | `reviewer` | Opus; pass `model: "sonnet"` only if the slice touches no Opus path |
 | Full test suite, accuracy checks, `tsc`, lint | `test-runner` | Sonnet, low effort |
 | Lookups: finding files, code or facts in the repo or docs | `Explore`, called with `model: "haiku"` (it runs on Opus otherwise) | Haiku |
 | Doc-only moves: a finished issue's folder into `completed/`, and the links to it | `general-purpose`, called with `model: "haiku"` | Haiku |
 | `/checkpoint`: staging, commit message, push | its own forked subagent | Sonnet, low effort |
+
+### Opus or Sonnet: decide by the files touched
+
+Opus if the issue (for the Main model) or the slice (for the Tester and reviewer) touches **any** Opus path. Mistakes there give wrong numbers that can still pass tests. Sonnet only if every file touched is a Sonnet path. A file in neither list, or a doubt, means Opus.
+
+| Opus paths | Why |
+|---|---|
+| `backend/wall_analysis/` (`scale.py`, `angle.py`, `bolts.py`, `detection.py`, `volume.py`, `volume_scan.py`) | The image maths: grid units, angle sign, bolt fitting, scale |
+| `backend/coaching/worker.py` | The coaching prompt, grid → cm conversion, margins, `COACHING_OUTPUT_SCHEMA` |
+| `backend/accuracy_checks/` | The measuring stick for accuracy, including the synthetic walls in `fakewall.py` |
+| `backend/tests/` for the above: `test_scale*.py`, `test_angle.py`, `test_bolts.py`, `test_detection.py`, `test_volume*.py`, `test_panels_reference.py`, `test_worker.py`, `tests/data/` | Tests that guard the maths |
+| `mobile/ML-Rock-Climbing-App/assets/known_measurements/` | Reference measurements |
+| App: `utils/boltSpacing.ts`, `utils/climberStats.ts`, `utils/boltPattern.ts`, `utils/holdMatching.ts`, `hooks/useGravityReading.tsx`, `api/getClimbAnalysis.tsx` | Unit conversion, limits kept in sync with `main.py`, hold geometry, the phone's angle reading and its sign, the coaching types kept in sync with `worker.py` |
+| `backend/api/main.py`, only where it changes the bolt-spacing or climber limits, or what is passed to `wall_analysis` or the worker | Limits and units shared with the app |
+
+| Sonnet paths | Examples |
+|---|---|
+| `backend/api/` plumbing: routes, request handling, errors, `redis_client.py` | Job queue, status endpoints |
+| `backend/tests/test_main*.py`, `test_redis_client.py`, `test_concurrency.py`, `tests/load/` | API and load tests |
+| App screens and plumbing: `components/`, `app/`, other `hooks/`, other `api/` | Camera, settings UI, mode slider, layout, fetch hooks. Never remove the wall-angle readout (CLAUDE.md). |
+| Tooling and docs: `.claude/`, `.github/workflows/`, `docs/`, Dockerfiles, `pyproject.toml`, `package.json` | Issues like #58 and #62 |
 
 - **Easy** means one right answer that a check can confirm: running a command, finding where something is, a mechanical doc edit. Anything that needs judgement about maths, code or results is not easy.
 - One test file while iterating on a fix can stay in the main session, which needs the failure trace anyway.

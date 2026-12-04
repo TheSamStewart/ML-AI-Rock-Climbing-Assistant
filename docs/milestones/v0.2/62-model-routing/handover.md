@@ -39,13 +39,35 @@ Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpo
 
 ## Notes for the held docs (last slice)
 - `docs/decisions.md`, lines to add (held by #38 until it's done):
-  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model: Opus for maths (`backend/wall_analysis/`) or coaching, otherwise Sonnet; Opus if unsure. The Tester and reviewer are Opus, or Sonnet when a slice touches no maths or coaching. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
+  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model, chosen from the list of Opus and Sonnet paths in `docs/Agents.MD` (*Opus or Sonnet*): Opus if any Opus path is touched, or if unsure. The Tester and reviewer are Opus, or Sonnet when a slice touches only Sonnet paths. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
   - **Cheap work goes in a fresh subagent (#62).** Switching an in-session skill's model makes the turn reread the whole context without the prompt cache, which can cost more than it saves. So `/checkpoint` runs forked (`context: fork`), and `/handover` stays on Opus and delegates.
   - **Escalation is manual (#62).** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on Opus. Nothing escalates automatically.
 - `docs/testing.md`: the full suite and accuracy checks run on the `test-runner` agent from `/handover`; the Tester runs only its own files.
 - `docs/architecture.md`: no change (dev tooling only).
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 1 follow-up 2: Opus vs Sonnet by an explicit path list
+
+**Status:** Complete (cloud session).
+
+**What changed**
+- `docs/Agents.MD`: new *Opus or Sonnet* subsection under *Model routing*. It has two tables of this repo's paths:
+  - Opus: `wall_analysis/`, `coaching/worker.py`, `accuracy_checks/`, the maths tests, `known_measurements/`, the app's unit, limit, geometry and angle files, and the limit and unit parts of `api/main.py`.
+  - Sonnet: API plumbing, app screens, tooling and docs.
+  - A path in neither list means Opus. The routing table points to it.
+- `.claude/skills/start-issue`: the Main model comes from that list, and the spec names the deciding paths.
+- `.claude/skills/handover` step 4, `start-slice`, `tester.md`, `reviewer.md`: point to the list instead of "maths or coaching".
+- `docs/milestones/_templates/spec.md`, `spec.md`: the Main model line names the deciding paths, and a new decision records the list.
+
+**Results**
+- The app files listed as Opus were chosen by looking for maths (`Math.hypot`, unit factors) and the sync points named in CLAUDE.md.
+- No code changed; no tests run.
+
+**Questions for the human**
+- Check the two tables, especially `components/PhotoPreview.tsx` and `components/SettingsModal.tsx`. Both are listed as Sonnet, but they do small display maths (rounding the angle, converting the bolt-spacing range for display).
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 1 follow-up: Sonnet for cheap agents, main model per issue, fewer tokens
 
