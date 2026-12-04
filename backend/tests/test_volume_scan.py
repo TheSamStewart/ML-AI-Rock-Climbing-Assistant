@@ -70,13 +70,14 @@ Slice 7c-1b (line-up leftovers): re-line spreads down the chain (second-hand
 borrowers, lenders first, never through a frame still waiting); TAINTED_REASON
 frames and their borrowers are left out of the final joint fit; "baseline too
 long" (guard and no-fit) and "bad pose" frames are untrusted; with no joint
-fit, frames dropped by the abandoned fit aren't rejected; held rejections are
+fit, only frames dropped for too few inliers are un-rejected; held rejections are
 offered back (kept, own reason, or OFFER_BACK_REASON); the gross frame
 furthest past its limit is dropped first. `_joint_pose` is called directly
 with arguments captured from a clean scan.
 """
 import contextlib
 import copy
+import dataclasses
 import functools
 import inspect
 import io
@@ -1760,13 +1761,16 @@ CONCAVE_SHIFTS = (-40, -80, -120, -160)
 
 @functools.lru_cache(maxsize=None)
 def _concave_scan(shape):
-    return _scan([_shifted(dx) for dx in CONCAVE_SHIFTS], polygon=CONCAVE_OUTLINES[shape])
+    # The drawn wall is flat; with the flat-region rule (7c-2) on, it gives no faces.
+    with patch.object(volume_scan, "MIN_RAISED_FRAC", 0.0):
+        return _scan([_shifted(dx) for dx in CONCAVE_SHIFTS], polygon=CONCAVE_OUTLINES[shape])
 
 
 @pytest.mark.parametrize("cap", [2, 3])
 def test_face_cap_counts_base_edge_faces(monkeypatch, cap):
     # More base-edge candidates than the cap: at most MAX_FACES faces in total,
     # and the faces kept still follow the face shape contract (method / base).
+    monkeypatch.setattr(volume_scan, "MIN_RAISED_FRAC", 0.0)  # tests the cap, not whether faces are real: flat rule off
     poly = CONCAVE_OUTLINES["U"]
     uncapped = _concave_scan("U")
     n = len(uncapped["faces"])
@@ -1813,7 +1817,8 @@ def test_base_edge_faces_face_out_across_their_base_on_concave_outlines(shape):
     # A face rising from its base edge into the volume has a normal that
     # points out of the volume across that edge (its in-wall component · the
     # edge's outward direction > 0). Checked on every base_edge face, and the
-    # test needs at least one on a concave edge.
+    # test needs at least one on a concave edge. It tests the facing, not
+    # whether faces are real: _concave_scan runs with the flat rule off.
     poly = CONCAVE_OUTLINES[shape]
     size = (LAT_W, LAT_H)
     result = _concave_scan(shape)
@@ -3114,6 +3119,7 @@ def _cyclic_sorted(seq, n):
 @pytest.mark.parametrize("cap", [2, 3, 4])
 @pytest.mark.parametrize("shape", ["U", "chevron"])
 def test_face_cap_keeps_the_best_supported_faces_in_outline_order(monkeypatch, shape, cap):
+    monkeypatch.setattr(volume_scan, "MIN_RAISED_FRAC", 0.0)  # tests the cap, not whether faces are real: flat rule off
     poly = CONCAVE_OUTLINES[shape]
     uncapped = _concave_scan(shape)["faces"]
     if len(uncapped) <= cap:
@@ -3927,6 +3933,281 @@ def test_7c1b_frame_with_a_non_finite_pose_is_untrusted():
     for e in diags:
         if e["used"]:
             _assert_within_ac6(e, base, turn)
+
+
+# ---------------------------------------------------------------------------
+# slice 7c-2: the height sweep (item 6) and a flat region (item 7)
+# ---------------------------------------------------------------------------
+#
+# Item 6 (Contracts, "Changed in slice 7c-2"): a height counts for a pixel only
+# where at least half of the frames that see the pixel at any height see it;
+# a frame sees it where the warped window is inside the frame and has texture
+# (MIN_STD). Tested on `_sweep(A, x0, y0, Kp, R, t, frames)` directly, with
+# the arguments a clean flat planar arc gave it. The layout was seen at run
+# time (the test skips if it differs): A is the photo's crop at SWEEP_SCALE,
+# (x0, y0) its offset; frames carry "small" (the burst photo at SWEEP_SCALE),
+# "K", "R", "t" (full-resolution K, world -> camera in cm, the wall at world
+# z = 0); it returns (hs, mean, std, side): the heights tried (cm), a score per
+# height and crop pixel, and the side of the wall heights go (world z = side *
+# h). The end-to-end case (the 30 cm wedge, arc path) is the slow
+# test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc].
+#
+# The burst photos are front-on sideways steps, so every one of them sees the
+# crop's centre (on the planar arcs the views turn away from it past ~12 deg).
+
+SWEEP_STEPS = (-70.0, -50.0, -30.0, 30.0, 50.0, 70.0)   # cm
+SWEEP_FAKE_H = 70.0     # cm: a height nothing on the flat wall is at
+PASTE_R, NOISE_R, BLANK_R = 9, 9, 12   # small px; NCC_WIN is 13
+
+
+@functools.lru_cache(maxsize=None)
+def _sweep_args_cached(steps):
+    sweep = getattr(volume_scan, "_sweep", None)
+    if sweep is None:
+        pytest.skip("volume_scan has no _sweep")
+    first = {}
+
+    def spy(*args, **kwargs):
+        if not first:
+            first.update(copy.deepcopy(dict(inspect.signature(sweep).bind(*args, **kwargs).arguments)))
+        return sweep(*args, **kwargs)
+
+    with patch.object(volume_scan, "_sweep", spy):
+        _planar_scan([_planar_view(0.0, step_cm=st)[0] for st in steps])
+    if not first:
+        pytest.skip("scan_volume never called _sweep")
+    return first
+
+
+def _sweep_args(steps):
+    a = copy.deepcopy(_sweep_args_cached(tuple(steps)))
+    frames = a.get("frames")
+    if not (isinstance(a.get("A"), np.ndarray) and isinstance(frames, list) and len(frames) == len(steps)
+            and all(isinstance(f, dict) and {"small", "K", "R", "t"} <= set(f) for f in frames)):
+        pytest.skip(f"_sweep's arguments changed: {sorted(a)}")
+    return a
+
+
+def _run_sweep(a):
+    out = volume_scan._sweep(a["A"], a["x0"], a["y0"], a["Kp"], a["R"], a["t"], a["frames"])
+    if not (isinstance(out, tuple) and len(out) == 4):
+        pytest.skip(f"_sweep returned {type(out).__name__}, not (hs, mean, std, side)")
+    hs, mean = np.asarray(out[0], np.float64), np.asarray(out[1])
+    if mean.shape != (len(hs),) + a["A"].shape:
+        pytest.skip(f"_sweep's scores are {mean.shape}, not (heights,) + {a['A'].shape}")
+    return hs, mean, float(out[3])
+
+
+def _sweep_project(a, i, pts, h, side):
+    """Photo px at SWEEP_SCALE (crop coords + x0, y0) -> frame i's px at
+    SWEEP_SCALE, through the point on the photo's ray h cm off the wall."""
+    s = volume_scan.SWEEP_SCALE
+    kp, r, t = (np.asarray(a[n], np.float64) for n in ("Kp", "R", "t"))
+    c = -r.T @ t.ravel()                                   # the photo's camera centre (world)
+    rays = np.c_[np.asarray(pts, np.float64) / s, np.ones(len(pts))] @ np.linalg.inv(kp).T @ r
+    x = c + ((side * h - c[2]) / rays[:, 2])[:, None] * rays   # on the plane z = side * h
+    f = a["frames"][i]
+    xf = (x @ np.asarray(f["R"], np.float64).T + np.asarray(f["t"], np.float64).ravel()) @ np.asarray(f["K"]).T
+    return xf[:, :2] / xf[:, 2:] * s
+
+
+def _disc(shape, centre, r):
+    yy, xx = np.mgrid[:shape[0], :shape[1]]
+    return (xx - centre[0]) ** 2 + (yy - centre[1]) ** 2 <= r * r
+
+
+def _sweep_case(pasted, side):
+    """SWEEP_STEPS's sweep arguments where, around the crop's centre pixel p:
+    every frame's view of p on the wall (h = 0) has noise added (still
+    textured, so every frame sees p at h = 0, but matching worse); frames in
+    `pasted` show the photo's look of the plane SWEEP_FAKE_H off the wall
+    exactly where p lands at that height (a perfect match there); the other
+    frames are blank (no texture) there, so they don't see p at that height."""
+    a = _sweep_args(SWEEP_STEPS)
+    crop = np.asarray(a["A"], np.float32)
+    x0, y0 = float(a["x0"]), float(a["y0"])
+    p = np.array([crop.shape[1] // 2, crop.shape[0] // 2], np.float64)
+    rng = np.random.default_rng(9)
+    for i, f in enumerate(a["frames"]):
+        small = np.array(f["small"], np.float32, copy=True)
+        q0 = _sweep_project(a, i, [p + (x0, y0)], 0.0, side)[0]
+        qh = _sweep_project(a, i, [p + (x0, y0)], SWEEP_FAKE_H, side)[0]
+        assert np.linalg.norm(qh - q0) > NOISE_R + BLANK_R + 1, \
+            f"setup: frame {i}'s views of p at 0 and {SWEEP_FAKE_H} cm overlap ({q0}, {qh})"
+        m0 = _disc(small.shape, q0, NOISE_R)
+        small[m0] += rng.normal(0.0, 1.0, m0.sum()).astype(np.float32) * small[m0].std()
+        if i in pasted:
+            box = np.array([p - 25, p + (25, -25), p + 25, p + (-25, 25)], np.float32)
+            dst = _sweep_project(a, i, box + (x0, y0), SWEEP_FAKE_H, side).astype(np.float32)
+            warped = cv2.warpPerspective(crop, cv2.getPerspectiveTransform(box, dst),
+                                         (small.shape[1], small.shape[0]), flags=cv2.INTER_LINEAR)
+            mh = _disc(small.shape, qh, PASTE_R)
+            small[mh] = warped[mh]
+        else:
+            mh = _disc(small.shape, qh, BLANK_R)
+            small[mh] = small[mh].mean()
+        f["small"] = small.astype(np.asarray(f["small"]).dtype)
+    return a, (int(p[1]), int(p[0]))
+
+
+def _best_height(hs, mean, yx):
+    return float(hs[int(np.argmax(mean[:, yx[0], yx[1]]))])
+
+
+# 4 of 6 is the control (the construction makes SWEEP_FAKE_H p's best match);
+# 3 of 6 is exactly half, which counts; 2 of 6 doesn't. 2 perfect matches score
+# like 3 under the old rule (the mean over the frames that see the height), so
+# the old rule would have picked SWEEP_FAKE_H there too.
+@pytest.mark.parametrize("pasted, counts", [((2, 3, 4, 5), True), ((3, 4, 5), True), ((4, 5), False)],
+                         ids=["4_of_6_see_it", "3_of_6_see_it", "2_of_6_see_it"])
+def test_7c2_sweep_height_counts_only_where_half_the_frames_see_it(pasted, counts):
+    hs, mean, side = _run_sweep(_sweep_args(SWEEP_STEPS))
+    yx = (mean.shape[1] // 2, mean.shape[2] // 2)
+    assert abs(_best_height(hs, mean, yx)) <= 2.0, \
+        f"setup: on the flat wall p's best height is {_best_height(hs, mean, yx)} cm, not ~0"
+    assert np.any(np.abs(hs - SWEEP_FAKE_H) < 0.5), f"setup: {SWEEP_FAKE_H} cm isn't among the heights tried"
+    a, yx = _sweep_case(pasted, side)
+    hs, mean, _ = _run_sweep(a)
+    best = _best_height(hs, mean, yx)
+    if counts:
+        # The control: the construction makes SWEEP_FAKE_H the best match.
+        assert abs(best - SWEEP_FAKE_H) <= 2.0, \
+            f"setup: with {len(pasted)} of 6 frames matching at {SWEEP_FAKE_H} cm, p's best height is {best} cm"
+    else:
+        assert abs(best - SWEEP_FAKE_H) > 5.0, \
+            f"a height seen by {len(pasted)} of 6 frames that see p won p's sweep ({best} cm)"
+
+
+# Item 6, "half of the frames that see the pixel at any height" (reviewer): the
+# count is of distinct frames, not the most frames at any one height. Frames
+# 0-2 see p only over a band around h = 0 (the wall, with noise: textured but
+# matching worse); frames 3-5 only around SPLIT_FAKE_H, where `pasted` show a
+# perfect match. Elsewhere along each frame's view of p's ray the photo is
+# blank (no texture, so not seen). In "2_of_6_see_it" frame 5 sees p only
+# around SPLIT_OTHER_H instead, with plain wall texture. At most 3 frames see
+# any one height, so a rule counting against that maximum would let 2 perfect
+# matches win (2 * 2 >= 3); against the 6 distinct frames they don't (2 * 2 < 6).
+SPLIT_FAKE_H = 90.0     # cm
+SPLIT_OTHER_H = 55.0    # cm
+SPLIT_REACH = 11        # small px: the 13 px window's corner (6 * sqrt 2) plus warp slack
+
+
+def _split_sweep_case(centres, pasted, side):
+    """SWEEP_STEPS's sweep arguments where frame i sees the crop's centre pixel
+    p only near height centres[i]; returns them, p (row, col) and, per frame,
+    the heights where it may see p (its window could reach the texture)."""
+    a = _sweep_args(SWEEP_STEPS)
+    hs = np.asarray(_run_sweep(a)[0])
+    crop = np.asarray(a["A"], np.float32)
+    x0, y0 = float(a["x0"]), float(a["y0"])
+    p = np.array([crop.shape[1] // 2, crop.shape[0] // 2], np.float64)
+    rng = np.random.default_rng(9)
+    may_see = []
+    for i, f in enumerate(a["frames"]):
+        small = np.array(f["small"], np.float32, copy=True)
+        trace = np.array([_sweep_project(a, i, [p + (x0, y0)], h, side)[0] for h in hs])
+        qc = _sweep_project(a, i, [p + (x0, y0)], centres[i], side)[0]
+        may_see.append(np.linalg.norm(trace - qc, axis=1) <= PASTE_R + SPLIT_REACH)
+        # p's ray projects to a straight segment; blank a strip around all of it.
+        strip = np.zeros(small.shape, np.uint8)
+        ends = [tuple(int(v) for v in np.round(trace[k])) for k in (0, -1)]
+        cv2.line(strip, ends[0], ends[1], 1, 2 * BLANK_R + 1)
+        for e in ends:
+            cv2.circle(strip, e, BLANK_R, 1, -1)
+        keep = _disc(small.shape, qc, PASTE_R)
+        if i in pasted:
+            box = np.array([p - 25, p + (25, -25), p + 25, p + (-25, 25)], np.float32)
+            dst = _sweep_project(a, i, box + (x0, y0), centres[i], side).astype(np.float32)
+            warped = cv2.warpPerspective(crop, cv2.getPerspectiveTransform(box, dst),
+                                         (small.shape[1], small.shape[0]), flags=cv2.INTER_LINEAR)
+            small[keep] = warped[keep]
+        elif centres[i] == 0.0:
+            small[keep] += rng.normal(0.0, 1.0, keep.sum()).astype(np.float32) * small[keep].std()
+        blank = strip.astype(bool) & ~keep
+        small[blank] = small[blank].mean()
+        f["small"] = small.astype(np.asarray(f["small"]).dtype)
+    return a, (int(p[1]), int(p[0])), np.array(may_see), hs
+
+
+@pytest.mark.parametrize("pasted, counts", [((3, 4, 5), True), ((3, 4), False)],
+                         ids=["3_of_6_see_it", "2_of_6_see_it"])
+def test_7c2_sweep_half_counts_distinct_frames_not_most_at_one_height(pasted, counts):
+    _, _, side = _run_sweep(_sweep_args(SWEEP_STEPS))
+    centres = [0.0, 0.0, 0.0, SPLIT_FAKE_H, SPLIT_FAKE_H, SPLIT_FAKE_H if 5 in pasted else SPLIT_OTHER_H]
+    a, yx, may_see, hs = _split_sweep_case(centres, pasted, side)
+    fake = int(np.argmin(np.abs(hs - SPLIT_FAKE_H)))
+    assert abs(hs[fake] - SPLIT_FAKE_H) < 0.5, f"setup: {SPLIT_FAKE_H} cm isn't among the heights tried"
+    assert set(np.flatnonzero(may_see[:, fake])) == set(pasted), \
+        f"setup: frames {np.flatnonzero(may_see[:, fake])} may see p at {SPLIT_FAKE_H} cm, want {pasted}"
+    assert set(np.flatnonzero(may_see[:, 0])) == {0, 1, 2}, \
+        f"setup: frames {np.flatnonzero(may_see[:, 0])} may see p at h = 0, want 0-2"
+    assert may_see.sum(axis=0).max() <= 3, \
+        f"setup: {may_see.sum(axis=0).max()} frames may see p at one height; want at most 3"
+    if counts:
+        both = may_see[:3].any(axis=0) & may_see[3:].any(axis=0)
+        assert not both.any(), f"setup: frames 0-2 and 3-5 both may see p at {hs[both]} cm"
+    hs, mean, _ = _run_sweep(a)
+    col = np.asarray(mean[:, yx[0], yx[1]], np.float64)
+    best = float(hs[int(np.argmax(np.where(np.isfinite(col), col, -np.inf)))])
+    if counts:
+        # Exactly half of the 6 frames that see p: counts, and it's the best match.
+        assert abs(best - SPLIT_FAKE_H) <= 2.0, \
+            f"3 of the 6 frames that see p match perfectly at {SPLIT_FAKE_H} cm, but p's best height is {best} cm"
+    else:
+        assert abs(best - SPLIT_FAKE_H) > 5.0, \
+            f"a height seen by 2 of the 6 frames that see p (at most 3 see any one height) won p's sweep " \
+            f"({best} cm)"
+
+
+# Item 7 (Contracts, "Flat region"): a volume outline drawn on plain, flat
+# wall (nothing raised) is flat: a normal result, not a 422, with faces [] and
+# depth_cm null.
+FLAT_OUTLINE_12 = [{"x": 0.5 + 0.11 * math.cos(2 * math.pi * k / 12),
+                    "y": 0.5 + 0.15 * math.sin(2 * math.pi * k / 12)} for k in range(12)]
+FLAT_SCANS = {
+    "step": lambda: _shift_scan_copy([-40, -80, -120, -160]),
+    "arc_30": lambda: _arc_scan_copy(ARC_30)[0],
+    "arc_34": lambda: _arc_scan_copy((6, 12, 18, 24, 30, 34))[0],
+    "arc_dropping": lambda: _planar_scan(_planar_sweep("arc_dropping")[0]),
+    "arc_12_sided_outline": lambda: _planar_scan([_planar_view(th)[0] for th in (4, 8, 12, 16, 20, 24)],
+                                                 polygon=FLAT_OUTLINE_12),
+}
+
+
+@pytest.mark.parametrize("case", list(FLAT_SCANS))
+def test_7c2_flat_region_gives_no_faces(case):
+    result = FLAT_SCANS[case]()
+    assert result["faces"] == [], \
+        f"{len(result['faces'])} face(s) on a flat wall: " \
+        f"{[(f.get('method'), f.get('steepness_deg'), f.get('n_points')) for f in result['faces']]}"
+    assert result["depth_cm"] is None, f"depth {result['depth_cm']} cm on a flat wall; want null"
+
+
+# Item 7's other side (reviewer): a real but low volume isn't called flat.
+# synth's s_wedge_thin with its height cut to 5 or 8 cm, step path: the scan
+# returns faces, and the two faces facing "out" are found within AC 1's 6 deg.
+LOW_VOLUME_HEIGHTS_CM = [5.0, 8.0]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("height_cm", LOW_VOLUME_HEIGHTS_CM, ids=["5cm", "8cm"])
+def test_7c2_low_volume_is_not_flat(height_cm):
+    synth = _synth()
+    sc = next(s for s in synth.scenes() if s.name == "s_wedge_thin")
+    sc = dataclasses.replace(sc, vol=dataclasses.replace(sc.vol, height_cm=height_cm))
+    case = synth.sweep_case(sc, N_FRAMES, SPAN_CM)
+    result = volume_scan.scan_volume(
+        case["photo"], case["frames"], case["volume_polygon"], case["detections"],
+        gravity_reading=case["gravity"], focal_35mm=sc.focal_35mm, bolt_spacing_cm=synth.BOLT_SPACING_CM)
+    msg = _summary(f"s_wedge_thin at {height_cm} cm", case, result)
+    assert result["faces"], f"a {height_cm} cm volume was called flat; {msg}"
+    out = [t for t in case["truth_faces"] if t["facing"] == "out"]
+    assert len(out) == 2, f"setup: synth's 'out' faces: {out}"
+    matched = _match(out, result["faces"])
+    missing = [out[i] for i in range(len(out)) if i not in matched]
+    assert not missing, f"'out' faces not found: {missing}; {msg}"
+    errors = [err for _, err in matched.values()]
+    assert max(errors) <= 6.0, f"max {max(errors):.2f} deg; {msg}"
 
 
 # ---------------------------------------------------------------------------

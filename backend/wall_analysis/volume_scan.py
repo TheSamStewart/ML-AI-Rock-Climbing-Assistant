@@ -169,6 +169,7 @@ NCC_HIGHPASS_SIGMA = 6.0
 BASE_SIMPLIFY_FRAC = 0.03     # of the outline's perimeter (cv2.approxPolyDP)
 MIN_BASE_EDGE_CM = 8.0
 MIN_RAISED_CM = 1.5           # points this far off the wall count as raised
+MIN_RAISED_FRAC = 0.1         # a volume with fewer of its points raised is flat: no faces
 MIN_INSET_CM = 3.0            # raised points nearer the edge than this (in the wall plane) are ignored
 BASE_TILT_PERCENTILE = 95
 MIN_EDGE_POINTS = 20
@@ -949,7 +950,9 @@ def _box(x):
 
 
 def _sweep(A, x0, y0, Kp, R, t, frames):
-    """Mean NCC over frames, per height, for the photo crop A (at SWEEP_SCALE)."""
+    """Mean NCC over frames, per height, for the photo crop A (at SWEEP_SCALE);
+    -2 where fewer than half the frames that see a pixel at any height see
+    it at that height (slice 7c-2)."""
     S = np.diag([SWEEP_SCALE, SWEEP_SCALE, 1.0])
     T = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1.0]])
     Ka_inv = np.linalg.inv(S @ Kp)
@@ -958,6 +961,7 @@ def _sweep(A, x0, y0, Kp, R, t, frames):
     hs = np.arange(0.0, H_MAX_CM + 1e-9, H_STEP_CM)
     total = np.zeros((len(hs),) + A.shape, np.float32)
     count = np.zeros((len(hs),) + A.shape, np.float32)
+    n_seen = np.zeros(A.shape, np.float32)  # distinct frames that see each pixel at any height
     n_c = R @ np.array([0.0, 0.0, 1.0])
     off = float((R.T @ t)[2])
     side = float(np.sign((-R.T @ t)[2]))  # +1 when the cameras are on the wall frame's +z side
@@ -967,6 +971,7 @@ def _sweep(A, x0, y0, Kp, R, t, frames):
         Kb = S @ f["K"]
         Rrel = f["R"] @ R.T
         trel = f["t"] - Rrel @ t
+        seen = np.zeros(A.shape, bool)
         for i, h in enumerate(hs):
             d = side * h + off
             H = Kb @ (Rrel + np.outer(trel, n_c) / d) @ Ka_inv @ T
@@ -978,7 +983,14 @@ def _sweep(A, x0, y0, Kp, R, t, frames):
             ok = (_box(valid) > 0.99) & (vB > MIN_STD ** 2)
             total[i] += np.where(ok, ncc, 0)
             count[i] += ok
-    mean = np.where(count > 0, total / np.maximum(count, 1), -2.0)
+            seen |= ok
+        n_seen += seen
+    #A height only counts where at least half the frames that see this pixel
+    #at any height see it: otherwise the frames that would contradict it are
+    #out of view, and the best of a few single-frame scores wins by chance
+    #(the wedge's arc sweep: 86-89 cm points on a 30 cm volume, seen by 2 of
+    #6 frames, took over a face's tilt; slice 7c-2).
+    mean = np.where((count > 0) & (2 * count >= n_seen), total / np.maximum(count, 1), -2.0)
     return hs, mean, np.sqrt(np.maximum(vA, 0)), side
 
 
@@ -1244,7 +1256,13 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
 
     px_full = np.column_stack([gx + x0, gy + y0]) / SWEEP_SCALE
     taken = np.zeros(len(X), bool)
-    base_faces = _base_edge_faces(mask, X, hh, px_full, backproject, side)
+    #A flat region has no faces: its "raised" points are matching noise, a few
+    #of which still make tilted planes (synthetic flat walls: 0.4-1.8% of
+    #points raised, giving 2-4 faces of 2-10 points; trial 1's volumes: 59-94%;
+    #slice 7c-2). Judged on the whole volume, as a real face can have few
+    #support points (trial 1's pyramid right face: 8).
+    flat = bool(len(hh)) and float(np.mean(hh >= MIN_RAISED_CM)) < MIN_RAISED_FRAC
+    base_faces = [] if flat else _base_edge_faces(mask, X, hh, px_full, backproject, side)
     if len(base_faces) > MAX_FACES:  # MAX_FACES counts every face: keep the best supported, in outline order
         keep = sorted(sorted(range(len(base_faces)), key=lambda i: -len(base_faces[i]["support"]))[:MAX_FACES])
         base_faces = [base_faces[i] for i in keep]
@@ -1266,7 +1284,7 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
         taken[bf["support"]] = True
 
     rng = np.random.default_rng(0)
-    if (~taken).sum() >= 3 * MIN_FACE_POINTS:
+    if not flat and (~taken).sum() >= 3 * MIN_FACE_POINTS:
         interior = np.array([*np.median(X[:, :2], 0), 0.0])
         remaining = np.nonzero(~taken)[0]
         while len(remaining) >= MIN_FACE_POINTS and len(faces) < MAX_FACES:

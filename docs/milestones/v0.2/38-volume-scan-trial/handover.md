@@ -17,12 +17,13 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7d | Chained pose accuracy (from the 7b tests; next, before 7c) | ✅ Done 2026-11-30 (shared wall plane + rigid poses; the 3 arc tests pass; replay AC 6 6/7, AC 7 4/4, median 16.0°; `arc_photo_position` per-frame only) |
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
 | 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
-| 7c-2 | **Next.** Face outlines, approach A (one shape from the faces; human, 2026-12-01) (7c items 1, 2, 3, 6, 7; the human's overlay notes, see "Known issues" in the slices 5–7 entry) | ☐ To do |
-| 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01) | ☐ To do |
+| 7c-2 | Face outlines, approach A (7c items 6, 7; items 1–3 moved to 7c-2b after approach A's outlines were judged not good enough, human 2026-12-01) | ✅ Done 2026-12-04 (item 6: sweep counts a height only where half the frames that see the pixel see it; item 7: flat region gives no faces; the wedge/arc test passes; replay AC 6 6/7, AC 7 4/4, median 12.6°, max 27.3°) |
+| 7c-2b | **Next.** Ridge outlines: ridges as straight lines in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ☐ To do |
 | 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
+| 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01). The last code slice, after 7c-3 (human, 2026-12-04) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** review 7c-1b and `/checkpoint`, then `/start-slice 7c-2`. Also the go thresholds (spec AC 7); then gym trial 2 (bolt spacing 25 cm).
+**Needs from the human:** review 7c-1b and 7c-2 and `/checkpoint`; 7c-2b is approved to start (human, 2026-12-04). Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -86,6 +87,75 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 7c-2: Face outlines (items 6 and 7; outlines moved to 7c-2b)
+
+**Status:** Complete for items 6 and 7. Approach A's outlines (items 1–3) were built, judged not good enough by the human on the 7 overlays, removed, and moved to 7c-2b (spec Decisions, "Outcome").
+
+**What changed**
+- `backend/wall_analysis/volume_scan.py`:
+  - `_sweep` (item 6): a height counts for a pixel only where at least half of the distinct frames that see the pixel at any height see it (`n_seen`, per frame `seen |= ok`). This fixed the 86–89 cm points that took over the wedge's left face on the arc path.
+    - **Review fix** (human's OK, 2026-12-04): the first version compared against `count.max(0)` (the most frames at any one height), which lets the bad case back in when frames see a pixel over height bands that don't overlap.
+  - `scan_volume` (item 7): new `MIN_RAISED_FRAC` (0.1). A volume with fewer than 10% of its points at least `MIN_RAISED_CM` off the wall is flat: no base-edge faces and no dense-fit faces, `depth_cm` null, the normal 200 result.
+  - Approach A's plane-ownership outline code: removed (the reviewer found nothing left of it).
+- `backend/tests/test_volume_scan.py` (Tester), "slice 7c-2" section:
+  - `test_7c2_sweep_height_counts_only_where_half_the_frames_see_it` (4, 3, 2 of 6 frames)
+  - `test_7c2_sweep_half_counts_distinct_frames_not_most_at_one_height` (added after the review: frames see the pixel over non-overlapping height bands; 3 of 6 counts, 2 of 6 doesn't)
+  - `test_7c2_flat_region_gives_no_faces` (5 flat scans)
+  - `test_7c2_low_volume_is_not_flat[5cm, 8cm]` (slow)
+  - **Existing tests changed:** `_concave_scan`, `test_face_cap_counts_base_edge_faces` and `test_face_cap_keeps_the_best_supported_faces_in_outline_order` set `MIN_RAISED_FRAC` to 0, because their drawn walls are flat and the rule would empty them. The module docstring's 7c-1b wording was corrected. The session that made these edits left no entry, so whether the Tester or the Developer made them isn't recorded.
+- Docs:
+  - `spec.md`:
+    - the "Changed in slice 7c-2" contract, with the review fix and the flat-result message decision
+    - approach A's tests struck through
+    - the 7c-2b row's baseline
+    - the agreed go thresholds in AC 7
+    - 7e moved to last
+  - `milestone.md`: #38's "Needs from you".
+
+**Results**
+- Tests:
+  - `uv run python -m pytest tests/test_volume_scan.py -x -m "not slow"` → 248 passed, 1 skipped (before the review fix)
+  - `-k 7c2 -m "not slow"` → 10 passed (after it)
+  - Full suite `uv run python -m pytest` → **1208 passed, 0 failed, 4 skipped, 2 xfailed** (21 min). `test_ac1_paths_faces_found_and_measured[s_wedge_over35-arc]`, failing since 7c-1, now passes. The skips are the same four as before.
+- Replay (`accuracy_checks.eval_volume_scan`):
+  - AC 6 **6/7** (6/7, 8/8, 5/8, 7/9, 8/9, 9/9, 7/9), unchanged
+  - AC 7 **4/4**
+  - Face error: median **12.6°**, max **27.3°** (7c-1b: 16.0° / 29.8°; before the review fix: 13.8° / 27.5°)
+  - The review fix moved the pyramid's faces by 0.2–1.4°. The unmeasured pentagon scan 111637 now has 9 dense-fit faces instead of 8, two of them changed.
+- Not run: `eval_field`, `eval_scale`, `eval_angle` (no scale, angle, bolt or detection change). No app files changed.
+- Done-when:
+  - The wedge/arc test passes: **met**
+  - A flat region gives no faces: **met**
+  - AC 1 and AC 7 hold: **met**
+
+**Decisions** (recorded in spec: yes)
+- Approach A's outlines removed; items 1–3 go to 7c-2b, ridge outlines (human, 2026-12-01).
+- The sweep counts distinct frames (review fix, human 2026-12-04).
+- A flat result keeps the app's usual "No faces measured" message (human, 2026-12-04). The scan only runs on a detected VOLUME, so a flat result means a misdetection (#37).
+- Go thresholds for trial 2 agreed: the sign is right on ≥ 90% of faces, and the median error is ≤ 10° (human, 2026-12-04).
+- 7e (speed) is the last code slice, after 7c-3 (human, 2026-12-04).
+
+**Reviewer's concerns** (2026-12-04)
+1. The sweep counted the most frames at any one height, not distinct frames: **fixed**, with a test.
+2. A flat result shows the "try a wider step" message: **kept** (decision above).
+3. The handover was out of date: **fixed** by this entry.
+4. Who edited the older tests is unrecorded (see What changed). Those tests now run with the flat rule off, on noise faces.
+5. The spec listed approach A's tests: **struck through**.
+
+**Questions for the human**
+- None.
+
+**Known issues / context for the next session**
+- The concave-outline and face-cap tests run with the flat rule off. A raised synthetic concave volume would let them run with it on.
+- `MIN_RAISED_FRAC` is only checked on synthetic flat walls. A real flat patch is to be captured at trial 2.
+- Next: `/start-slice 7c-2b` (approved 2026-12-04). The plan proposed on 2026-12-04:
+  1. Find ridge candidates with OpenCV's line detector, kept only from an outline corner or meeting another line.
+  2. Lift each ridge with the far end's height searched against edges in the burst; a corner ridge starts on the wall.
+  3. Make faces from base edges plus ridges, falling back to today's base-edge face where there's no ridge.
+  4. Show the human the 2D ridges on the 7 scans before building steps 2–3.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-01 · Slice 7c-1b: Line-up leftovers
 

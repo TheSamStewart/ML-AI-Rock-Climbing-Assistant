@@ -74,7 +74,7 @@ flowchart LR
 ## Needs from you
 1. **#36:** check the bolt-pattern Settings screen on a phone, and take slab photos. Record the wall angle, a few tape distances and the phone tilt for each.
 2. **#37:** correct both label sets in Roboflow (steps 3 and 6), then train on Colab (step 9).
-3. **#38:** the go thresholds for face angles, then gym trial 2 once the scan is improved (trial 1, 2026-11-27, was a no-go).
+3. **#38:** gym trial 2 once the scan is improved (trial 1, 2026-11-27, was a no-go). The go thresholds were agreed 2026-12-04: the sign is right on ≥ 90% of faces and the median error is ≤ 10°.
 4. **#41 (when it starts):** about 10 field captures with beta you wrote or approved, and sign-off on the rubric.
 5. **#43 (when it starts):** 🚩 hold definitions that include orientation (an edge facing down is an undercling, facing sideways a sidepull), written before you label the eval set. See "Orientation decides the label" under Parked plans.
 
