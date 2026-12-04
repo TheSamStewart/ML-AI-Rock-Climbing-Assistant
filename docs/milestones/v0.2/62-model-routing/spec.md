@@ -1,49 +1,32 @@
 # Dev workflow: hand easy agent tasks to a cheaper model to save usage (#62)
 
-Branch `claude/62-model-routing` (cloud session) · Not part of a milestone (dev tooling; the folder sits under `v0.2/` only because that's the current one, as with #58) · GitHub issue #62
+Branch `claude/62-model-routing` (cloud session) · Not part of a milestone (dev tooling; under `v0.2/` only because it's the current version, as with #58) · GitHub issue #62
 
 **Main model:** sonnet, tooling and docs only, no numbers change.
 
 ## Goal
-Cut Claude plan usage in development without losing accuracy. Easy agent tasks (running tests, lookups, doc-only edits, `/checkpoint`) run on a cheaper model; image maths, code, planning, the Tester and the reviewer stay on the strongest.
-
-## Inputs
-- The agents in `.claude/agents/` and the skills in `.claude/skills/`.
-- Claude Code's `model:` frontmatter: agents take `haiku`, `sonnet`, `opus`, `fable`, a full model ID or `inherit` (default: the calling session's model). A skill's `model` sets the model for the turn when the human runs `/name`. With `context: fork` it is the forked subagent's model instead, and that subagent starts without the conversation.
+Cut Claude plan usage without losing accuracy. Easy agent tasks run on cheaper models. Work that changes how a number is worked out, and writing tests, stays on Opus.
 
 ## Outputs
-- A `model:` line in every agent and skill, with a one-line reason on the line above.
-- `.claude/agents/test-runner.md` (Sonnet, low effort): runs the commands it is given and reports counts and failures verbatim.
-- A *Model routing* section in `docs/Agents.MD` (loaded by `CLAUDE.md`): what counts as an easy task, who takes it, and the escalation rule.
+- A `model:` line in every agent and skill, with a one-line reason above it.
+- New agents: `test-runner` (Sonnet) and `Explore` (Haiku, replaces the built-in).
+- *Model routing* in `docs/Agents.MD`: who runs what, the Opus-or-Sonnet rule, and escalation.
 
 ## Acceptance criteria
 1. Each agent and skill has a chosen model, with the reason in one line in its own file.
-2. A before/after comparison on one normal slice: usage, and whether quality held (the reviewer's findings and the Tester's tests caught the same issues). **Open:** the human measures it locally (steps in `handover.md`).
-3. No drop in accuracy: the slice's tests and accuracy checks give the same results. **Open:** measured with criterion 2.
-
-## Reference data
-None. The comparison uses the next normal slice of whichever issue is active.
+2. **Open:** a before/after usage comparison on one normal slice, with the same reviewer findings and Tester tests. The human runs it locally (steps in `handover.md`).
+3. **Open:** the same test and accuracy results on that slice.
 
 ## Slices
 | Slice | Scope | Done when |
 |---|---|---|
-| 1 | Models in frontmatter, `test-runner`, `/handover` and `/checkpoint` changes, routing and escalation rules | AC1 met; the files parse |
-| 2 | Before/after comparison on a real slice (human, locally) | AC2 and AC3 recorded in `handover.md` |
+| 1 | Models, new agents, skill changes, routing rules | AC1 met; the files parse |
+| 2 | Before/after comparison (human, locally) | AC2–3 recorded |
 
-## Decisions
-- **2026-12-04 · Models (human's guidance; choices per file).** Changed the same day by the next two decisions.
-  - Opus: `tester`, `reviewer`, `/start-issue`, `/start-slice`, `/handover`.
-  - Haiku: `test-runner`, `/checkpoint`, lookups (`Explore` called with `model: "haiku"`), and moving a finished issue's folder and fixing links to it (`general-purpose` called with `model: "haiku"`). The `milestone.md` row edits stay in the main session: unblocking issues needs judgement.
-  - Sonnet: not used. Each cheap task is mechanical with a check after it, so Haiku is enough. Every task that needs judgement stays on Opus.
-- **2026-12-04 · Cheap work runs in a fresh subagent, not by switching an in-session skill's model.** A skill's `model` switches the model of the whole turn, which then reads the session's full context again without the prompt cache. On a long session that can cost more than staying on Opus. So `/checkpoint` runs with `context: fork` on Haiku (it needs no chat history), and `/handover` stays on Opus but hands the test runs and doc moves to cheap subagents.
-- **2026-12-04 · Lookups use a project `Explore` agent fixed on Haiku (human).** `.claude/agents/explore.md` replaces the built-in Explore, which runs on Opus on a subscription. Every search now uses Haiku without the main session having to pass a model. Haiku over Sonnet: the work is grep, glob and reading excerpts, and the main session judges the results.
-- **2026-12-04 · Escalation is a rule, not automatic.** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on the strong model.
-- **2026-12-04 · `/checkpoint` stages only what the newest handover entry's *What changed* names, plus the issue's docs.** The fork has no chat history, so the entry is its record of the slice. Anything else is listed as left out.
-- **2026-12-04 · In-session skills say `opus`, not `inherit`.** This follows the human's guidance (strongest model for planning and judging). It assumes the main session runs on the `opus` alias. On any other model, these skills switch the turn's model, with the cache cost above.
-- **2026-12-04 · `test-runner` and `/checkpoint` on Sonnet at low effort, not Haiku (human).** Lookups and folder moves stay on Haiku. `test-runner` also skips loading `CLAUDE.md` (`omitClaudeMd`), since its prompt holds all it needs.
-- **2026-12-04 · The main session's model is chosen per issue (human asked for more savings).** `/start-issue` writes a **Main model** line in the spec: Opus if the issue touches `backend/wall_analysis/`, the coaching prompt or payload, or any maths; otherwise Sonnet; Opus if unsure. The human starts each slice's session on it. `/start-slice` and `/handover` change to `inherit` so they follow it and keep the prompt cache. This replaces the "in-session skills say `opus`" decision. `/start-issue` stays `opus`: it runs once, early, on a short context.
-- **2026-12-04 · Opus or Sonnet is decided by the kind of work, not by file names (human).** Opus if a change alters how a number is worked out or checked, or the coaching prompt; Sonnet if it only moves, stores, shows or runs things; Opus if unsure. A path list was tried and dropped: the repo grows and files get renamed. Example folders point to the *Backend layout* in `CLAUDE.md`, which is already kept up to date, so there's one place to change.
-- **2026-12-04 · Writing tests is always Opus; running them is Sonnet (human).** The per-call Sonnet downgrade for the Tester is dropped. The reviewer keeps it, for slices with no Opus work.
-- **2026-12-04 · (Superseded for the Tester by the decision above.) Tester and reviewer stay Opus by default; the main session passes `model: "sonnet"` for slices that touch no maths or coaching.** If that's missed, the default is the strong model.
-- **2026-12-04 · Fewer tokens per agent.** The Tester and reviewer no longer reread `docs/Agents.MD`, which `CLAUDE.md` already loads. The reviewer reads `docs/decisions.md` (24 KB) by section. `/handover` runs the full suite with `-q --tb=short`.
-- **2026-12-04 · The Tester runs only its own test files.** The full suite (~20 min) runs in `/handover` on the `test-runner`.
+## Decisions (2026-12-04, human's guidance)
+- **Opus or Sonnet by kind of work, not file names.** Opus if a change alters how a number is worked out or checked, or the coaching prompt; Sonnet if it only moves, stores, shows or runs things; Opus if unsure. File names change as the repo grows.
+- **Writing tests: Opus. Running tests and `/checkpoint`: Sonnet at low effort. Searches and folder moves: Haiku.** The reviewer is Opus, or Sonnet for slices with no Opus work.
+- **The window's model is chosen per issue** (the spec's Main model) and set by the human with `/model`. Claude Code can't switch it automatically. Opus is the safe default. `/start-slice` and `/handover` use `inherit`, so they follow the window and keep the prompt cache.
+- **Cheap work runs in fresh subagents** (`context: fork` for `/checkpoint`). Switching a skill's model inside a long session rereads the whole context without the cache.
+- **Escalation is a rule, not automatic:** if a cheap agent's result fails a check or looks wrong, the main session redoes it on the strong model.
+- **No developer subagent:** it would save maybe 5–10% more, but you couldn't talk to it mid-task.
