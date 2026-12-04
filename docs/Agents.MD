@@ -24,7 +24,7 @@ The human handles **all** source control. Agents must never:
 
 Agents may run read-only commands such as `git status`, `git diff`, and `git log` to understand the current state.
 
-At the end of each slice, the agent stops and hands over a summary for the human to review (see *Handover*). Each reviewed slice ends with the human running `/checkpoint`, which commits the slice and pushes the feature branch. Agents never commit on their own initiative.
+At the end of each slice, the agent stops and hands over a summary for the human to review (see *Handover*). Each reviewed slice ends with the human running `/checkpoint`, which commits the slice and pushes the feature branch. `/checkpoint` runs in its own subagent (see *Model routing*), which is the one agent allowed to commit and push. Agents never commit on their own initiative.
 
 Cloud sessions (claude.ai/code) may push only their own `claude/*` branch and open a pull request. They never merge and never push to main or the human's branches. The human reviews and merges.
 
@@ -40,7 +40,7 @@ The human is the **lead**. They approve plans, choose between alternatives, revi
 ### Developer (main session)
 - Implements features in thin slices.
 - Works from the issue spec and this file.
-- Runs the test suite after every change and iterates on failures.
+- Runs the tests after every change and iterates on failures. The full suite and the accuracy checks go to the Test-runner (see *Model routing*).
 - Does **not** edit tests written by the Tester to make them pass. If a test seems wrong, flag it to the human.
 
 ### Tester (subagent)
@@ -54,7 +54,42 @@ The human is the **lead**. They approve plans, choose between alternatives, revi
 - Focuses on edge cases, error handling, and consistency with *Decisions* and *Conventions*.
 - Produces a list of concerns; does not rewrite code.
 
-> In Claude Code, subagent definitions live as Markdown files in `.claude/agents/` (e.g. `tester.md`, `reviewer.md`).
+### Test-runner (subagent, cheap)
+- Runs the test and check commands it is given and reports pass/fail/skip counts and failures verbatim.
+- Never edits code or tests and never interprets results. The main session judges them.
+- Added for #62 (usage cost of test runs on the strongest model).
+
+> In Claude Code, subagent definitions live as Markdown files in `.claude/agents/` (e.g. `tester.md`, `reviewer.md`, `test-runner.md`, `explore.md`).
+
+## Model routing
+
+Easy tasks go to a cheaper model to save usage. Each agent and skill sets its `model:` in its frontmatter, with the reason on the line above. Accuracy comes first: when in doubt, use the stronger model.
+
+| Task | Who | Model |
+|---|---|---|
+| Drafting the spec and choosing the issue's main model | `/start-issue` | Opus |
+| Code changes, planning, judging results | main session, `/start-slice`, `/handover` | the spec's **Main model** (see *Opus or Sonnet* below) |
+| Writing tests | `tester` | Opus, always |
+| Review | `reviewer` | Opus; pass `model: "sonnet"` only if the slice has no Opus work (see below) |
+| Full test suite, accuracy checks, `tsc`, lint | `test-runner` | Sonnet, low effort |
+| Lookups: finding files, code or facts in the repo or docs | `Explore` (project agent in `.claude/agents/explore.md`, replaces the built-in) | Haiku, low effort |
+| Doc-only moves: a finished issue's folder into `completed/`, and the links to it | `general-purpose`, called with `model: "haiku"` | Haiku |
+| `/checkpoint`: staging, commit message, push | its own forked subagent | Sonnet, low effort |
+
+### Opus or Sonnet: decide by the kind of work, not file names
+
+File names change; the kind of work doesn't. Ask what the change does:
+
+- **Opus:** it changes how a number is worked out or checked: measurements, geometry, angles and their sign, units, scale, detection, limits shared between backend and app, the accuracy checks and their reference data, or the coaching prompt and output. Writing tests is always Opus.
+- **Sonnet:** it moves, stores, shows or runs things without changing a number: API plumbing, job queues, app screens, tooling, CI, docs. Running tests and checks is Sonnet.
+- **Unsure, or both:** Opus.
+
+Today most Opus work is in `wall_analysis/`, `coaching/` and `accuracy_checks/` (see *Backend layout* in `CLAUDE.md`), plus the app's unit and angle code. These are examples, not the rule: if a folder is renamed or split, the rule still holds, and the layout in `CLAUDE.md` is the one place to update.
+
+- **Easy** means one right answer that a check can confirm: running a command, finding where something is, a mechanical doc edit. Anything that needs judgement about maths, code or results is not easy.
+- One test file while iterating on a fix can stay in the main session, which needs the failure trace anyway.
+- **Save context:** `docs/Agents.MD` is loaded through `CLAUDE.md`; don't read it again. Read long docs (`decisions.md`, `architecture.md`, `testing.md`, handovers) by section, not whole. Keep one slice per session, and `/compact` if a session gets long.
+- **Escalation is a rule, not automatic:** if a cheap agent's result fails a check or looks wrong (missing output, counts that don't add up, a lookup that contradicts what you've read), the main session redoes the task on the strong model.
 
 ## Milestones, issues and specs
 

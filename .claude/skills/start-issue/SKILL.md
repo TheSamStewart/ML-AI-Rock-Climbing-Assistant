@@ -1,6 +1,8 @@
 ---
 name: start-issue
 description: Start work on a GitHub issue. Finds the issue from the branch name, drafts its spec.md and handover.md from the templates, the GitHub issue and the milestone, and stops for the human's approval. Use once per issue, before /start-slice 1.
+# Opus: drafts the spec, the contract the Tester designs maths tests from; accuracy comes first (#62).
+model: opus
 ---
 
 Start the issue for the current branch. Write no code in this skill.
@@ -16,6 +18,7 @@ Start the issue for the current branch. Write no code in this skill.
    - Fill `spec.md` from the issue's done-when and the milestone criterion: goal, inputs, outputs, measurable acceptance criteria and a first cut of slices (thin slices: slice 1 runs end to end, even if stubbed).
    - Where a criterion isn't measurable yet, write it as a question rather than inventing a number.
    - Fill `handover.md`'s Status table from the slices.
+   - Set the spec's **Main model** line from *Opus or Sonnet* in `docs/Agents.MD`: `opus` if any slice changes how a number is worked out or checked, or the coaching prompt; `sonnet` only if none does; `opus` if unsure. Give the reason in a few words.
 4. **Update `milestone.md`:** set this issue's status to ▶ In progress.
 5. **Check git:** `git status -sb`. If uncommitted work belongs to another issue, remind the human to `/checkpoint` first.
-6. **Stop and present.** Give the drafted acceptance criteria and slices, the open questions, and anything the human must supply (data, labels, approvals). Wait for approval before `/start-slice 1`.
+6. **Stop and present.** Give the drafted acceptance criteria and slices, the Main model and why (the human starts each slice's session on it with `/model`), the open questions, and anything the human must supply (data, labels, approvals). Wait for approval before `/start-slice 1`.

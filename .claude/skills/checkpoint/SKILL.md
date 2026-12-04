@@ -2,13 +2,23 @@
 name: checkpoint
 description: Commit the reviewed slice and push the current branch. Human-triggered only.
 disable-model-invocation: true
+# Sonnet, low effort, in a fresh subagent: staging named files, copying the handover entry into the message and pushing need no deep reasoning or chat history (human's choice over Haiku, #62).
+model: sonnet
+effort: low
+context: fork
+agent: general-purpose
+background: false
 ---
 
 The human has asked to commit the reviewed slice and push it. This is the one case where an agent commits; never run it on your own initiative.
 
 1. **Branch.** Run `git branch --show-current`. If it is `main` (or `master`), refuse and stop: say the human should switch to the feature branch first.
 2. **Show the state.** Run `git status` and `git diff --stat HEAD`, and list what will be committed.
-3. **Stage carefully.** Stage files by name (`git add <paths>`), never `git add -A` or `git add .`. Never stage:
+3. **Stage carefully.** You run without the chat, so the newest Slice log entry in the issue's `handover.md` says what the slice changed (finding it: step 4). Stage only:
+   - files in `git status` that its *What changed* list names (a folder named there covers the files in it)
+   - the issue's own docs folder, including its move into `completed/`
+
+   List every other changed file as "left out: not in What changed". Stage files by name (`git add <paths>`), never `git add -A` or `git add .`. Even if listed, never stage:
    - `.env` or `.env.*` (except `.env.example`)
    - `.claude/settings.local.json`
    - `backend/models/*.pt`

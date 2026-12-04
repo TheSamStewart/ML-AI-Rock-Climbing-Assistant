@@ -3,6 +3,8 @@ name: start-slice
 description: Plan the next slice of the current issue. Finds the issue from the branch name, reads its handover status and spec for that slice, checks git state, and proposes an approach with alternatives. Use at the start of a slice, before any code.
 argument-hint: "[slice-number]"
 arguments: slice
+# inherit: runs on the session model the spec's Main model line chose (see *Opus or Sonnet* in docs/Agents.MD), so the turn keeps its prompt cache (#62).
+model: inherit
 ---
 
 Plan slice $slice. Write no code in this skill.
