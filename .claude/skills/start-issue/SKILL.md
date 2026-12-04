@@ -1,6 +1,8 @@
 ---
 name: start-issue
 description: Start work on a GitHub issue. Finds the issue from the branch name, drafts its spec.md and handover.md from the templates, the GitHub issue and the milestone, and stops for the human's approval. Use once per issue, before /start-slice 1.
+# Opus: drafts the spec, the contract the Tester designs maths tests from; accuracy comes first (#62).
+model: opus
 ---
 
 Start the issue for the current branch. Write no code in this skill.

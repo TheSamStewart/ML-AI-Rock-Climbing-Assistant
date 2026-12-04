@@ -2,6 +2,8 @@
 name: tester
 description: Writes and runs tests for a feature from its spec and reference data only, without reading the implementation. Use when a slice needs new or updated tests, or to report results against acceptance criteria.
 tools: Read, Glob, Grep, Write, Edit, Bash
+# Opus: designs tests for image maths from the spec alone, and a weak test hides wrong maths; accuracy comes first (#62).
+model: opus
 hooks:
   PreToolUse:
     - matcher: "Read|Grep"
@@ -21,7 +23,7 @@ You are the Tester for this repository. Read `docs/Agents.MD` first, then the cu
 - Don't install dependencies.
 
 ## Running tests
-`cd backend && uv run python -m pytest -v`. Mark tests that need the real model or reference photos with `@pytest.mark.slow` and skip them when the files are missing.
+Run the files you added or changed: `cd backend && uv run python -m pytest <files> -v`. The full suite (~20 min) runs in `/handover` on the `test-runner` agent. Mark tests that need the real model or reference photos with `@pytest.mark.slow` and skip them when the files are missing.
 
 ## Report
-Finish with: tests added or changed (file and test names), the command run, pass/fail counts, and each acceptance criterion marked met / not met with numbers.
+Finish with: tests added or changed (file and test names), the command run, pass/fail counts, and each acceptance criterion marked met / not met with numbers. Mark a criterion that needs the full suite or an accuracy check "measured in `/handover`".

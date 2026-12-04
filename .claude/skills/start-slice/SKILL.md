@@ -3,6 +3,8 @@ name: start-slice
 description: Plan the next slice of the current issue. Finds the issue from the branch name, reads its handover status and spec for that slice, checks git state, and proposes an approach with alternatives. Use at the start of a slice, before any code.
 argument-hint: "[slice-number]"
 arguments: slice
+# Opus: plans the approach for image maths and code and weighs alternatives; accuracy comes first (#62).
+model: opus
 ---
 
 Plan slice $slice. Write no code in this skill.

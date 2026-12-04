@@ -1,0 +1,94 @@
+# Dev workflow: hand easy agent tasks to a cheaper model to save usage: handover (#62)
+
+Slice status and the slice log for this issue. The contract is in `spec.md`. #62 is not part of a milestone.
+
+## Status
+
+| Slice | Scope | Status |
+|---|---|---|
+| 1 | Models in frontmatter, `test-runner`, skill changes, routing and escalation rules | ✅ Done 2026-12-04 (cloud session; not yet run in a local session) |
+| 2 | Before/after comparison on a real slice | ☐ To do (human, locally) |
+
+**Needs from the human:**
+1. Review and merge the PR.
+2. Run the comparison below on your next normal slice (AC2–3).
+3. After #38 is done, add the lines under *Notes for the held docs* to `docs/decisions.md`.
+
+## Rules for agents
+1. At the start of a session, read Status and the newest log entry.
+2. At the end of each slice (`/handover`), update Status and add an entry at the **top** of the Slice log, using the template in `docs/milestones/_templates/handover.md`.
+3. Don't rewrite past entries. If one was wrong, correct it in the new entry.
+4. Be specific: file paths, function names, exact test output.
+
+## Slice 2: how to run the comparison (AC2–3)
+Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpoint`. Planning, code and the Tester run on Opus before and after, so compare `/handover` on the same slice, run once with the old setup and once with the new.
+
+1. Finish a normal, **not last**, slice of any issue, up to the point of running `/handover`. Don't merge #62's PR into that branch yet.
+2. **Before.** Start a fresh session (`claude`, or `/clear`) on Opus. Run `/handover`. Then run `/usage` and record:
+   - the *Usage by model* lines (input, output, cache read, cache write per model)
+   - the pytest summary line, the accuracy numbers and the reviewer's concerns from the handover entry
+3. Put the new handover entry aside: copy it to a scratch file, then run `git checkout -- docs/milestones/<version>/<n>-<slug>/handover.md`.
+4. Bring in the new setup without merging: `git checkout origin/claude/62-model-routing -- .claude docs/Agents.MD`.
+5. **After.** Start a fresh session and repeat step 2. Check that the test-runner and reviewer subagents ran (`/tasks` lists them).
+6. Compare and write it up as the slice 2 entry here:
+   - Usage: total tokens per model, before vs after. Opus tokens should fall; the new Haiku line is the test runs. The `/usage` figures are approximate and local to this machine.
+   - Quality: the same pytest counts and accuracy numbers (AC3), and the reviewer raised the same concerns (AC2). The Tester is unchanged (Opus in both), so its tests need no rerun.
+   - Anything the test-runner got wrong, such as a missing summary line or misreported counts. Under the escalation rule, that task moves back to Opus.
+7. Undo step 4 (`git checkout HEAD -- .claude docs/Agents.MD`, and delete `.claude/agents/test-runner.md`). Keep whichever handover entry you prefer. `/checkpoint` as usual.
+8. Later, on the first `/checkpoint` after the merge, run `/usage` and record the Haiku line. That shows `/checkpoint` ran on Haiku.
+
+## Notes for the held docs (last slice)
+- `docs/decisions.md`, lines to add (held by #38 until it's done):
+  - **Model routing (#62, 2026-12-04).** Easy agent tasks run on Haiku: test runs (`test-runner`), lookups (`Explore` with `model: "haiku"`), doc-only edits and `/checkpoint`. Image maths, code, planning, the Tester and the reviewer stay on Opus, because accuracy comes first. Each agent and skill states its model and the reason in its own frontmatter.
+  - **Cheap work goes in a fresh subagent (#62).** Switching an in-session skill's model makes the turn reread the whole context without the prompt cache, which can cost more than it saves. So `/checkpoint` runs forked (`context: fork`), and `/handover` stays on Opus and delegates.
+  - **Escalation is manual (#62).** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on Opus. Nothing escalates automatically.
+- `docs/testing.md`: the full suite and accuracy checks run on the `test-runner` agent from `/handover`; the Tester runs only its own files.
+- `docs/architecture.md`: no change (dev tooling only).
+
+## Slice log (newest first)
+
+### 2026-12-04 · Slice 1: models, test-runner and routing rules
+
+**Status:** Complete. Written in a cloud session; the new frontmatter hasn't been loaded by a local Claude Code yet.
+
+**What changed**
+- `.claude/agents/reviewer.md`, `.claude/agents/tester.md`: `model: opus`, each with a reason line. The Tester's *Running tests* now covers only its own files; the full suite runs in `/handover`. It marks criteria that need the full suite or accuracy checks as "measured in `/handover`".
+- `.claude/agents/test-runner.md` (new): Haiku, `background: true`, with tools `Bash` and `Read`. It runs the given commands with `run_in_background` and ends its turn until they finish. It reports exit codes, the pytest summary and failures verbatim, and accuracy output in full. It never edits or interprets.
+- `.claude/skills/start-issue`, `start-slice`, `handover`: `model: opus` with reasons.
+- `.claude/skills/checkpoint`: `model: haiku`, `context: fork`, `agent: general-purpose`, `background: false`. Step 3 stages only files named in the newest entry's *What changed*, plus the issue's docs folder.
+- `.claude/skills/handover/SKILL.md`:
+  - Steps 1–3: the test-runner runs the tests, accuracy and app checks while the reviewer runs. Each command is written out in full, and the full suite runs even if the touched files fail. The main session checks the report is complete, then judges the results.
+  - Step 6: only the folder move and the link fixes go to `general-purpose` on Haiku, and the main session checks them after. The milestone row stays in the main session, and an issue with no row gets none.
+- `docs/Agents.MD`:
+  - Test-runner role, and the Developer line points to it. *Source Control* names the `/checkpoint` subagent as the one agent allowed to commit.
+  - New *Model routing* section: a table of tasks to agents and models, what counts as easy, the iterate-on-one-file exception, and the escalation rule.
+
+**Results**
+- Frontmatter of all 7 files parses with PyYAML. Models: tester, reviewer, start-issue, start-slice and handover are `opus`; test-runner and checkpoint are `haiku`. Checkpoint is `fork` / `general-purpose` / `background: false`.
+- No code changed, so no tests or accuracy checks were run.
+- Reviewer subagent: 11 concerns. Fixed:
+  - `/checkpoint` staging without the slice's file list
+  - how the test-runner waits for the suite
+  - "these doc-only edits" was ambiguous
+  - milestone edits given to Haiku
+  - no Source Control exception for the `/checkpoint` subagent
+  - commands not written out in full
+  - whether the suite runs after a failed `-x` run
+  - long output getting cut
+  - the Tester's report on accuracy criteria
+- Still open (below): the trailer in the fork, the background permissions, and `opus` vs `inherit`.
+
+**Decisions** (recorded in spec: yes)
+
+**Questions for the human**
+- `/checkpoint` on Haiku: the commit trailer still reads `Co-Authored-By: Claude Opus 5.5`. Keep it (the slice's work was Opus), or change it?
+- The doc-only edits at the end of `/handover` happen once per issue, so they save little. Keep them on Haiku, or fold them back into the main session?
+
+**Known issues / context for the next session**
+- `test-runner` relies on a documented behaviour: a background subagent is told when its background Bash command ends. If a local run shows it hands back no pytest summary, raise `BASH_MAX_TIMEOUT_MS` in settings and run in the foreground.
+- A background subagent can't ask for permission, so each command must match `.claude/settings.json`'s allow list. It's unchecked whether `Bash(uv run python -m pytest *)` matches a bare `uv run python -m pytest`, or `eval_field` with no arguments. Check this in slice 2. If one is denied, add the exact form to the allow list (human's call; I didn't edit permissions).
+- The in-session skills say `opus`. If the main session runs on another model (another Opus version, a 1M variant), each one switches the turn's model and loses the prompt cache. Check this in slice 2 too.
+- The test-runner and the reviewer run at the same time. Scratch output from the test runs can show up as untracked in the reviewer's `git status`, so ignore concerns about it.
+- The Explore-on-Haiku rule depends on the main session passing `model: "haiku"`. If it's often missed, add a project `.claude/agents/explore.md` (see spec *Decisions*).
+
+**Human:** Reviewed: no · Notes:
