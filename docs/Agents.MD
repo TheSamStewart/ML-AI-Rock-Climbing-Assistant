@@ -59,7 +59,7 @@ The human is the **lead**. They approve plans, choose between alternatives, revi
 - Never edits code or tests and never interprets results. The main session judges them.
 - Added for #62 (usage cost of test runs on the strongest model).
 
-> In Claude Code, subagent definitions live as Markdown files in `.claude/agents/` (e.g. `tester.md`, `reviewer.md`, `test-runner.md`).
+> In Claude Code, subagent definitions live as Markdown files in `.claude/agents/` (e.g. `tester.md`, `reviewer.md`, `test-runner.md`, `explore.md`).
 
 ## Model routing
 
@@ -72,7 +72,7 @@ Easy tasks go to a cheaper model to save usage. Each agent and skill sets its `m
 | Writing tests | `tester` | Opus, always |
 | Review | `reviewer` | Opus; pass `model: "sonnet"` only if the slice has no Opus work (see below) |
 | Full test suite, accuracy checks, `tsc`, lint | `test-runner` | Sonnet, low effort |
-| Lookups: finding files, code or facts in the repo or docs | `Explore`, called with `model: "haiku"` (it runs on Opus otherwise) | Haiku |
+| Lookups: finding files, code or facts in the repo or docs | `Explore` (project agent in `.claude/agents/explore.md`, replaces the built-in) | Haiku, low effort |
 | Doc-only moves: a finished issue's folder into `completed/`, and the links to it | `general-purpose`, called with `model: "haiku"` | Haiku |
 | `/checkpoint`: staging, commit message, push | its own forked subagent | Sonnet, low effort |
 

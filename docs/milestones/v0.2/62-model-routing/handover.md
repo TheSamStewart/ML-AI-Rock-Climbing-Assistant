@@ -39,13 +39,29 @@ Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpo
 
 ## Notes for the held docs (last slice)
 - `docs/decisions.md`, lines to add (held by #38 until it's done):
-  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model, by the kind of work (*Opus or Sonnet* in `docs/Agents.MD`): Opus if it changes how a number is worked out or checked, or the coaching prompt; Opus if unsure; otherwise Sonnet. Writing tests is always Opus; running them is Sonnet. The reviewer is Opus, or Sonnet for slices with no Opus work. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
+  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model, by the kind of work (*Opus or Sonnet* in `docs/Agents.MD`): Opus if it changes how a number is worked out or checked, or the coaching prompt; Opus if unsure; otherwise Sonnet. Writing tests is always Opus; running them is Sonnet. The reviewer is Opus, or Sonnet for slices with no Opus work. Test runs and `/checkpoint` run on Sonnet at low effort; lookups (project `Explore` agent) and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
   - **Cheap work goes in a fresh subagent (#62).** Switching an in-session skill's model makes the turn reread the whole context without the prompt cache, which can cost more than it saves. So `/checkpoint` runs forked (`context: fork`), and `/handover` stays on Opus and delegates.
   - **Escalation is manual (#62).** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on Opus. Nothing escalates automatically.
 - `docs/testing.md`: the full suite and accuracy checks run on the `test-runner` agent from `/handover`; the Tester runs only its own files.
 - `docs/architecture.md`: no change (dev tooling only).
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 1 follow-up 4: project Explore agent on Haiku
+
+**Status:** Complete (cloud session).
+
+**What changed**
+- `.claude/agents/explore.md` (new): `name: Explore`, so it replaces the built-in. Haiku at low effort, read-only (Read, Glob, Grep and read-only Bash). It reports `path:line` with excerpts and judges nothing.
+- `docs/Agents.MD`: the lookups row now points to it; no per-call model needed.
+- `spec.md`: this decision replaces "Explore with a per-call model, by rule".
+
+**Results:** frontmatter parses. No code changed.
+
+**Known issues**
+- Main-model switching isn't automatic. Claude Code can't change the window's own model mid-session. The human chooses it with `/model`, or it's done by delegating (see the PR discussion).
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 1 follow-up 3: Opus or Sonnet by kind of work, not file names
 
