@@ -2,6 +2,8 @@
 
 Branch `<type>/<n>-<slug>` · Milestone `<version>` · GitHub issue #<n>
 
+**Main model:** <opus | sonnet>, <why>. Opus for maths (`backend/wall_analysis/`) or coaching; otherwise Sonnet. Start each slice's session on it with `/model`.
+
 ## Goal
 <What the issue delivers and why. Quote the milestone criterion it covers.>
 

@@ -2,8 +2,9 @@
 name: checkpoint
 description: Commit the reviewed slice and push the current branch. Human-triggered only.
 disable-model-invocation: true
-# Haiku, in a fresh subagent: staging named files, copying the handover entry into the message and pushing need no judgement or chat history (#62).
-model: haiku
+# Sonnet, low effort, in a fresh subagent: staging named files, copying the handover entry into the message and pushing need no deep reasoning or chat history (human's choice over Haiku, #62).
+model: sonnet
+effort: low
 context: fork
 agent: general-purpose
 background: false

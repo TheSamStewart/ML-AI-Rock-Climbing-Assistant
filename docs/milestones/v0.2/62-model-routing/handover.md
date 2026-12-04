@@ -6,7 +6,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`. #62
 
 | Slice | Scope | Status |
 |---|---|---|
-| 1 | Models in frontmatter, `test-runner`, skill changes, routing and escalation rules | ✅ Done 2026-12-04 (cloud session; not yet run in a local session) |
+| 1 | Models in frontmatter, `test-runner`, skill changes, routing and escalation rules | ✅ Done 2026-12-04, follow-up the same day (cloud session; not yet run in a local session) |
 | 2 | Before/after comparison on a real slice | ☐ To do (human, locally) |
 
 **Needs from the human:**
@@ -31,21 +31,51 @@ Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpo
 4. Bring in the new setup without merging: `git checkout origin/claude/62-model-routing -- .claude docs/Agents.MD`.
 5. **After.** Start a fresh session and repeat step 2. Check that the test-runner and reviewer subagents ran (`/tasks` lists them).
 6. Compare and write it up as the slice 2 entry here:
-   - Usage: total tokens per model, before vs after. Opus tokens should fall; the new Haiku line is the test runs. The `/usage` figures are approximate and local to this machine.
+   - Usage: total tokens per model, before vs after. Opus tokens should fall; the new Sonnet line is the test runs and the review on non-maths slices. The `/usage` figures are approximate and local to this machine.
    - Quality: the same pytest counts and accuracy numbers (AC3), and the reviewer raised the same concerns (AC2). The Tester is unchanged (Opus in both), so its tests need no rerun.
    - Anything the test-runner got wrong, such as a missing summary line or misreported counts. Under the escalation rule, that task moves back to Opus.
 7. Undo step 4 (`git checkout HEAD -- .claude docs/Agents.MD`, and delete `.claude/agents/test-runner.md`). Keep whichever handover entry you prefer. `/checkpoint` as usual.
-8. Later, on the first `/checkpoint` after the merge, run `/usage` and record the Haiku line. That shows `/checkpoint` ran on Haiku.
+8. Later, on the first `/checkpoint` after the merge, run `/usage` and record the Sonnet line. That shows `/checkpoint` ran on Sonnet.
 
 ## Notes for the held docs (last slice)
 - `docs/decisions.md`, lines to add (held by #38 until it's done):
-  - **Model routing (#62, 2026-12-04).** Easy agent tasks run on Haiku: test runs (`test-runner`), lookups (`Explore` with `model: "haiku"`), doc-only edits and `/checkpoint`. Image maths, code, planning, the Tester and the reviewer stay on Opus, because accuracy comes first. Each agent and skill states its model and the reason in its own frontmatter.
+  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model: Opus for maths (`backend/wall_analysis/`) or coaching, otherwise Sonnet; Opus if unsure. The Tester and reviewer are Opus, or Sonnet when a slice touches no maths or coaching. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
   - **Cheap work goes in a fresh subagent (#62).** Switching an in-session skill's model makes the turn reread the whole context without the prompt cache, which can cost more than it saves. So `/checkpoint` runs forked (`context: fork`), and `/handover` stays on Opus and delegates.
   - **Escalation is manual (#62).** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on Opus. Nothing escalates automatically.
 - `docs/testing.md`: the full suite and accuracy checks run on the `test-runner` agent from `/handover`; the Tester runs only its own files.
 - `docs/architecture.md`: no change (dev tooling only).
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 1 follow-up: Sonnet for cheap agents, main model per issue, fewer tokens
+
+**Status:** Complete (cloud session; not yet run locally).
+
+**What changed**
+- `.claude/agents/test-runner.md`: `model: sonnet`, `effort: low`, `omitClaudeMd: true`.
+- `.claude/skills/checkpoint/SKILL.md`: `model: sonnet`, `effort: low`.
+- `.claude/agents/tester.md`, `reviewer.md`: still Opus by default, with the reason updated: the main session passes `model: "sonnet"` for slices that touch no maths or coaching. Neither rereads `docs/Agents.MD` now, and the reviewer reads `docs/decisions.md` by section.
+- `.claude/skills/start-slice`, `handover`: `model: inherit`, so they follow the issue's main model.
+- `.claude/skills/handover/SKILL.md`: the full suite runs with `-q --tb=short`, and step 4 passes `model: "sonnet"` to the reviewer on slices with no maths or coaching.
+- `.claude/skills/start-issue/SKILL.md`: sets and presents the spec's **Main model** line.
+- `docs/milestones/_templates/spec.md`: new **Main model** line.
+- `docs/Agents.MD`: the routing table matches the above, plus a *Save context* rule (don't reread Agents.MD; read long docs by section; one slice per session; `/compact`).
+- `spec.md`: Main model line for #62, plus the decisions above.
+
+**Results**
+- Frontmatter of all 7 files parses with PyYAML: start-issue, tester and reviewer are `opus`; test-runner and checkpoint are `sonnet` / `low`; start-slice and handover are `inherit`.
+- No code changed; no tests run.
+
+**Decisions** (recorded in spec: yes)
+
+**Questions for the human**
+- The open questions in the slice 1 entry still apply. The `/checkpoint` trailer now matters more, since Sonnet makes the commit.
+
+**Known issues / context for the next session**
+- The main-model choice relies on you starting the session with `/model`. Nothing switches it automatically.
+- Explore and the folder move stay on Haiku. Say if you want them on Sonnet too.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 1: models, test-runner and routing rules
 

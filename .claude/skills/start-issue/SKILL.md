@@ -18,6 +18,7 @@ Start the issue for the current branch. Write no code in this skill.
    - Fill `spec.md` from the issue's done-when and the milestone criterion: goal, inputs, outputs, measurable acceptance criteria and a first cut of slices (thin slices: slice 1 runs end to end, even if stubbed).
    - Where a criterion isn't measurable yet, write it as a question rather than inventing a number.
    - Fill `handover.md`'s Status table from the slices.
+   - Set the spec's **Main model** line: `opus` if the issue touches `backend/wall_analysis/` (scale, angle, bolts, detection, volumes), the coaching prompt or payload, or any maths; otherwise `sonnet`. If unsure, `opus`.
 4. **Update `milestone.md`:** set this issue's status to ▶ In progress.
 5. **Check git:** `git status -sb`. If uncommitted work belongs to another issue, remind the human to `/checkpoint` first.
-6. **Stop and present.** Give the drafted acceptance criteria and slices, the open questions, and anything the human must supply (data, labels, approvals). Wait for approval before `/start-slice 1`.
+6. **Stop and present.** Give the drafted acceptance criteria and slices, the Main model and why (the human starts each slice's session on it with `/model`), the open questions, and anything the human must supply (data, labels, approvals). Wait for approval before `/start-slice 1`.

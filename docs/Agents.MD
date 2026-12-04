@@ -67,16 +67,18 @@ Easy tasks go to a cheaper model to save usage. Each agent and skill sets its `m
 
 | Task | Who | Model |
 |---|---|---|
-| Image maths (`backend/wall_analysis/`), code changes, planning, judging results | main session, `/start-issue`, `/start-slice`, `/handover` | Opus |
-| Designing tests | `tester` | Opus |
-| Review | `reviewer` | Opus |
-| Full test suite, accuracy checks, `tsc`, lint | `test-runner` | Haiku |
+| Drafting the spec and choosing the issue's main model | `/start-issue` | Opus |
+| Code changes, planning, judging results | main session, `/start-slice`, `/handover` | the spec's **Main model**: Opus for maths (`backend/wall_analysis/`) or coaching, otherwise Sonnet |
+| Designing tests | `tester` | Opus; pass `model: "sonnet"` if the slice touches no maths or coaching |
+| Review | `reviewer` | Opus; pass `model: "sonnet"` if the slice touches no maths or coaching |
+| Full test suite, accuracy checks, `tsc`, lint | `test-runner` | Sonnet, low effort |
 | Lookups: finding files, code or facts in the repo or docs | `Explore`, called with `model: "haiku"` (it runs on Opus otherwise) | Haiku |
 | Doc-only moves: a finished issue's folder into `completed/`, and the links to it | `general-purpose`, called with `model: "haiku"` | Haiku |
-| `/checkpoint`: staging, commit message, push | its own forked subagent | Haiku |
+| `/checkpoint`: staging, commit message, push | its own forked subagent | Sonnet, low effort |
 
 - **Easy** means one right answer that a check can confirm: running a command, finding where something is, a mechanical doc edit. Anything that needs judgement about maths, code or results is not easy.
 - One test file while iterating on a fix can stay in the main session, which needs the failure trace anyway.
+- **Save context:** `docs/Agents.MD` is loaded through `CLAUDE.md`; don't read it again. Read long docs (`decisions.md`, `architecture.md`, `testing.md`, handovers) by section, not whole. Keep one slice per session, and `/compact` if a session gets long.
 - **Escalation is a rule, not automatic:** if a cheap agent's result fails a check or looks wrong (missing output, counts that don't add up, a lookup that contradicts what you've read), the main session redoes the task on the strong model.
 
 ## Milestones, issues and specs

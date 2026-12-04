@@ -2,8 +2,11 @@
 name: test-runner
 description: Runs the test or check commands it is given (pytest, the accuracy checks, tsc, lint) and reports pass/fail/skip counts and the failures verbatim. Never edits files and never interprets results. Use for the full backend suite, the accuracy checks and the app checks.
 tools: Bash, Read
-# Haiku: runs given commands and copies their output; no judgement, no maths (#62).
-model: haiku
+# Sonnet, low effort: runs given commands and copies their output, with no judgement or maths (human's choice over Haiku, #62).
+model: sonnet
+effort: low
+# Needs no project rules beyond this prompt, so skip loading CLAUDE.md and Agents.MD.
+omitClaudeMd: true
 background: true
 ---
 
