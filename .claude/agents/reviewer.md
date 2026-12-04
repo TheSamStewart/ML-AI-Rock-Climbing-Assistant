@@ -2,7 +2,7 @@
 name: reviewer
 description: Reviews the changes since the last checkpoint commit at the end of every slice, focusing on edge cases, error handling, and consistency with recorded decisions. Produces a list of concerns and does not rewrite code.
 tools: Read, Glob, Grep, Bash
-# Opus by default: the last check before human review, hunting edge cases in image maths and code. The main session passes model "sonnet" only for slices that touch no Opus path (docs/Agents.MD, Opus or Sonnet) (#62).
+# Opus by default: the last check before human review, hunting edge cases in image maths and code. The main session passes model "sonnet" only for slices with no Opus work (docs/Agents.MD, Opus or Sonnet) (#62).
 model: opus
 ---
 

@@ -39,13 +39,29 @@ Where the routing changes cost: `/handover` (test runs, doc moves) and `/checkpo
 
 ## Notes for the held docs (last slice)
 - `docs/decisions.md`, lines to add (held by #38 until it's done):
-  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model, chosen from the list of Opus and Sonnet paths in `docs/Agents.MD` (*Opus or Sonnet*): Opus if any Opus path is touched, or if unsure. The Tester and reviewer are Opus, or Sonnet when a slice touches only Sonnet paths. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
+  - **Model routing (#62, 2026-12-04).** Each issue's spec names a main model, by the kind of work (*Opus or Sonnet* in `docs/Agents.MD`): Opus if it changes how a number is worked out or checked, or the coaching prompt; Opus if unsure; otherwise Sonnet. Writing tests is always Opus; running them is Sonnet. The reviewer is Opus, or Sonnet for slices with no Opus work. Test runs and `/checkpoint` run on Sonnet at low effort; lookups and folder moves on Haiku. Each agent and skill states its model and the reason in its own frontmatter.
   - **Cheap work goes in a fresh subagent (#62).** Switching an in-session skill's model makes the turn reread the whole context without the prompt cache, which can cost more than it saves. So `/checkpoint` runs forked (`context: fork`), and `/handover` stays on Opus and delegates.
   - **Escalation is manual (#62).** If a cheap agent's result fails a check or looks wrong, the main session redoes the task on Opus. Nothing escalates automatically.
 - `docs/testing.md`: the full suite and accuracy checks run on the `test-runner` agent from `/handover`; the Tester runs only its own files.
 - `docs/architecture.md`: no change (dev tooling only).
 
 ## Slice log (newest first)
+
+### 2026-12-04 · Slice 1 follow-up 3: Opus or Sonnet by kind of work, not file names
+
+**Status:** Complete (cloud session).
+
+**What changed**
+- `docs/Agents.MD`: the path tables are replaced by a rule about the kind of work. Opus = changes how a number is worked out or checked, or the coaching prompt; Sonnet = moves, stores, shows or runs things; unsure = Opus. Example folders refer to the *Backend layout* in `CLAUDE.md` so they don't go stale in two places. The Tester row now says Opus, always.
+- `.claude/agents/tester.md`: Opus always; the Sonnet downgrade is gone.
+- `.claude/agents/reviewer.md`, `.claude/skills/handover`, `start-issue`, `docs/milestones/_templates/spec.md`: use the kind-of-work rule. The Main model line gives a reason, not paths.
+- `spec.md`: new decisions (kind of work, not paths; writing tests is always Opus).
+
+**Staleness:** the rule names no files, so renames can't break it. The only examples sit in `CLAUDE.md`'s Backend layout, which is already updated when folders move.
+
+**Results:** frontmatter still parses. No code changed.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 1 follow-up 2: Opus vs Sonnet by an explicit path list
 

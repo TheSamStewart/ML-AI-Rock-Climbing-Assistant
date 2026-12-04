@@ -2,7 +2,7 @@
 name: tester
 description: Writes and runs tests for a feature from its spec and reference data only, without reading the implementation. Use when a slice needs new or updated tests, or to report results against acceptance criteria.
 tools: Read, Glob, Grep, Write, Edit, Bash
-# Opus by default: designs tests for image maths from the spec alone, and a weak test hides wrong maths. The main session passes model "sonnet" only for slices that touch no Opus path (docs/Agents.MD, Opus or Sonnet) (#62).
+# Opus, always: writes tests from the spec alone, and a weak test hides wrong maths; accuracy comes first (#62).
 model: opus
 hooks:
   PreToolUse:
