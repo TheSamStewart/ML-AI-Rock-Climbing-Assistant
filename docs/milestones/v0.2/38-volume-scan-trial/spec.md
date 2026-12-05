@@ -390,7 +390,7 @@ Slices 5–7 may be re-ordered once slice 4's numbers are in. Fallbacks if they 
         - **(b) A surface-normal model** (DSINE, Metric3D or Depth Anything): faces from clustering the normals inside the outline, and their angles against `truth.json`. Approved as a dependency; the agent picks one by licence, size and speed and reports it.
         - **Judged** on the 12 local photos on review sheets, by the human, against the 90% target. Angles only on trial 1's 4 measured faces, so a hint, not proof, until the gym visit to measure more volumes (the human can't go yet).
         - **Then:** either one ≥ 90%: build on it. Neither: the learned-faces plan (its questions on hold until then).
-        - **Results** (2026-12-05, awaiting the human's judgement of the sheets; prototypes in the session scratchpad `faces/`):
+        - **Results** (2026-12-05, awaiting the human's judgement of the sheets; prototypes and sheets in `backend/experiments/volume_faces/`):
           - **(a) SAM 2.1-B: fails.** It sees each volume as one object; face masks are speckled. At most 1–2 of 12 plausible, with or without a brightness stretch.
           - **(b) MoGe-2** (Microsoft, MIT code and weights; ViT-L 1.3 GB, ViT-S 140 MB), run on the whole photo with the known focal length (crops, a narrow field of view, were worse):
             - **2D faces: promising.** The normal maps separate the faces clearly on most volumes, ViT-S about as well as ViT-L; the crude k-means grouping, not the model, merges faces (103720, V01).

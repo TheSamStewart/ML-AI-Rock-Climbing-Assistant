@@ -90,21 +90,24 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 
 ### 2026-12-05 · Slice 7c-2b (in progress): pretrained-model trials for the 2D faces
 
-**Status:** Partial. Trials done; waiting on the human's judgement of the MoGe-2 sheets and 3 questions. No code in the repo: only `spec.md` and this file changed. Uncommitted.
+**Status:** Partial. Trials done; waiting on the human's judgement of the MoGe-2 sheets and 3 questions. The prototypes and sheets are in the repo (`backend/experiments/volume_faces/`, dev-only); the scan pipeline is unchanged.
 
 **Why the trials** (human, 2026-12-05): before spending ~1.5–2 h labelling for a learned face model (the 2026-12-04 proposal), test whether pretrained models already find the faces. The plan, approvals and results are in the spec, 7c-2b, "Trial pretrained models before labelling". The human can't visit the gym yet; a measuring-only visit (photos plus level readings on 20–30 volumes) is wanted later, because angle truth is thin.
 
 **What changed**
 - `spec.md`, 7c-2b decisions: the trial plan, approvals (SAM weights; a surface-normal model as a dependency), results.
+- **`backend/experiments/volume_faces/`** (copied from the session scratchpad, 2026-12-05; how to rerun: its `README.md`):
+  - `cases.py`: the 12 local photos with truth. Trial 1's 7 scans use `truth.json` polygons. V01–V05 use photo B, with the measured volume picked by `volume.json`'s `detection_ids`; that fixes the wrong-volume picks of stop 1 (V04's and V05's photo A never detected it).
+  - `sam_faces.py`: SAM point-grid face masks.
+  - `export.py` → `moge_run.py` → `normals_eval.py`: export the photos, compute MoGe normals, then group faces, measure angles and draw sheets.
+  - `sheets/`: the review sheets, shrunk to 2400 px wide (2.2 MB): `moge_vits_sheet_1..3.jpg`, `moge_vitl_sheet_1..3.jpg`, `sam_sheet_1..2.jpg`, plus `moge_*_rows.json` (per-face numbers). They show only volumes and walls; the agent checked every sheet for people.
 - **Scratch only, not in the repo** (`C:\Users\samst\AppData\Local\Temp\claude\s\733343628813\scratchpad\`, which a reboot or cleanup can clear):
-  - `faces/cases.py`: the 12 local photos with truth. Trial 1's 7 scans use `truth.json` polygons. V01–V05 use photo B, with the measured volume picked by `volume.json`'s `detection_ids`; that fixes the wrong-volume picks of stop 1 (V04's and V05's photo A never detected it).
-  - `faces/sam_faces.py`: SAM point-grid face masks.
-  - `faces/export.py` → `faces/moge_run.py` → `faces/normals_eval.py`: export the photos, compute MoGe normals, then group faces, measure angles and draw sheets.
   - `moge_env/`: a separate venv for MoGe (torch CPU, MoGe installed with `--no-deps` plus `utils3d_moge`). The backend's dependencies are untouched.
   - `weights/`: `sam2.1_b.pt`, `moge2_vitl.pt` and `moge2_vits.pt`, the last two checksum-verified. The Hugging Face download stalled twice at the same byte, so the weights came by `curl -C -` from `https://huggingface.co/Ruicheng/moge-2-vit{l,s}-normal/resolve/main/model.pt`.
+  - Full-size sheets and per-volume tiles: `eval_vits_full/`, `eval_vitl_full/`, `sam_b_smallest_1/`.
 
 **Results**
-- **(a) SAM 2.1-B on its own: fails.** It sees each volume as one object; face masks are speckled where the shading changes. At most 1–2 of 12 plausible (103832, maybe 103720), with or without stretching the volume's brightness. Sheets: `sam_b_smallest_1/_sheet_*.jpg`.
+- **(a) SAM 2.1-B on its own: fails.** It sees each volume as one object; face masks are speckled where the shading changes. At most 1–2 of 12 plausible (103832, maybe 103720), with or without stretching the volume's brightness. Sheets: `backend/experiments/volume_faces/sheets/sam_sheet_1..2.jpg`.
 - **(b) MoGe-2** (Microsoft, MIT code and weights): normals per pixel, given the known focal length (2884 px).
   - **Run on the whole photo.** Crops, a narrow field of view, were worse: median 12.9°, signs 7/17.
   - **2D faces: promising.** The normal maps (the middle column of each sheet) separate the faces clearly on most volumes: 104222's 3 faces, 103832, the wedge 110448 (ViT-S also splits off its end face), V03, V04, V05. ViT-S is about as clean as ViT-L. The crude k-means grouping (`normals_eval.segment`), not the model, merges faces on 103720 and V01's underside.
@@ -116,7 +119,7 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
     | ViT-S | 9.5° | 55° | 9/17 | 5.2 |
 
     22 faces measured, about 11 matched (the merges cause the misses).
-  - Sheets: `eval_vits_full/_sheet_1..3.jpg` (small), `eval_vitl_full/_sheet_1..3.jpg` (large). Each row: photo | normal map | grouped faces with angles. Per-face numbers: `rows.json` beside them.
+  - Sheets: `backend/experiments/volume_faces/sheets/moge_vits_sheet_1..3.jpg` (small), `moge_vitl_sheet_1..3.jpg` (large). Each row: photo | normal map | grouped faces with angles. Per-face numbers: `moge_*_rows.json` beside them.
 - **More truth than thought:** V01–V05's `volume.json` hold about 16 measured faces besides trial 1's 4. The angle checks above use 22.
 
 **Decisions** (recorded in spec: yes, the trial plan and results)
@@ -128,7 +131,7 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 3. **V02:** `detection_ids.B` = 11 outlines the plywood volume as well as the yellow one. Which volume was measured (V02 is recorded as yellow, curved)?
 
 **Known issues / context for the next session**
-- If the approach is agreed, move the scratch scripts into `backend/experiments/` first; the scratchpad can be cleared. The weights would then need downloading again (curl, as above).
+- The scripts are in `backend/experiments/volume_faces/`, but the MoGe venv and the weights are scratch only. If the scratchpad is cleared, rebuild them from that folder's `README.md` (about 10 minutes for ViT-S).
 - MoGe on CPU prints harmless autocast warnings; `use_fp16=False` is set.
 - `normals_eval.py` rotates crop normals into the photo's frame; for whole-photo runs (`FULL=1`) no rotation is needed.
 - The learned-faces questions of 2026-12-04 stay on hold unless the MoGe route fails.
