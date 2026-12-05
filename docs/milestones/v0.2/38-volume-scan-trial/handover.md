@@ -18,12 +18,12 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
 | 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
 | 7c-2 | Face outlines, approach A (7c items 6, 7; items 1–3 moved to 7c-2b after approach A's outlines were judged not good enough, human 2026-12-01) | ✅ Done 2026-12-04 (item 6: sweep counts a height only where half the frames that see the pixel see it; item 7: flat region gives no faces; the wedge/arc test passes; replay AC 6 6/7, AC 7 4/4, median 12.6°, max 27.3°) |
-| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: stopped at stop 1 (2D ridges). Region fit 2/12 right; learned faces proposed; **4 questions for the human** (see the newest Slice log entry) |
+| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: pretrained-model trials done 2026-12-05. SAM fails; MoGe-2 normals separate the faces well, but its angles aren't good enough. **3 questions for the human** (see the newest Slice log entry) |
 | 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01). The last code slice, after 7c-3 (human, 2026-12-04) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** answer 7c-2b's 4 questions (learned faces: where the 800-image volume retrain set is; a separate face model or a class in the detector; SAM weights for pre-labelling; what 7c-2b builds meanwhile). They're in the newest Slice log entry. Also review 7c-1b and 7c-2 (committed). Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
+**Needs from the human:** look at the MoGe-2 review sheets and answer the 3 questions in the newest Slice log entry (2026-12-05). The 2026-12-04 learned-faces questions are on hold unless MoGe fails. Also review 7c-1b and 7c-2 (committed), and the gym visit to measure more volumes when possible. Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -87,6 +87,53 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-05 · Slice 7c-2b (in progress): pretrained-model trials for the 2D faces
+
+**Status:** Partial. Trials done; waiting on the human's judgement of the MoGe-2 sheets and 3 questions. No code in the repo: only `spec.md` and this file changed. Uncommitted.
+
+**Why the trials** (human, 2026-12-05): before spending ~1.5–2 h labelling for a learned face model (the 2026-12-04 proposal), test whether pretrained models already find the faces. The plan, approvals and results are in the spec, 7c-2b, "Trial pretrained models before labelling". The human can't visit the gym yet; a measuring-only visit (photos plus level readings on 20–30 volumes) is wanted later, because angle truth is thin.
+
+**What changed**
+- `spec.md`, 7c-2b decisions: the trial plan, approvals (SAM weights; a surface-normal model as a dependency), results.
+- **Scratch only, not in the repo** (`C:\Users\samst\AppData\Local\Temp\claude\s\733343628813\scratchpad\`, which a reboot or cleanup can clear):
+  - `faces/cases.py`: the 12 local photos with truth. Trial 1's 7 scans use `truth.json` polygons. V01–V05 use photo B, with the measured volume picked by `volume.json`'s `detection_ids`; that fixes the wrong-volume picks of stop 1 (V04's and V05's photo A never detected it).
+  - `faces/sam_faces.py`: SAM point-grid face masks.
+  - `faces/export.py` → `faces/moge_run.py` → `faces/normals_eval.py`: export the photos, compute MoGe normals, then group faces, measure angles and draw sheets.
+  - `moge_env/`: a separate venv for MoGe (torch CPU, MoGe installed with `--no-deps` plus `utils3d_moge`). The backend's dependencies are untouched.
+  - `weights/`: `sam2.1_b.pt`, `moge2_vitl.pt` and `moge2_vits.pt`, the last two checksum-verified. The Hugging Face download stalled twice at the same byte, so the weights came by `curl -C -` from `https://huggingface.co/Ruicheng/moge-2-vit{l,s}-normal/resolve/main/model.pt`.
+
+**Results**
+- **(a) SAM 2.1-B on its own: fails.** It sees each volume as one object; face masks are speckled where the shading changes. At most 1–2 of 12 plausible (103832, maybe 103720), with or without stretching the volume's brightness. Sheets: `sam_b_smallest_1/_sheet_*.jpg`.
+- **(b) MoGe-2** (Microsoft, MIT code and weights): normals per pixel, given the known focal length (2884 px).
+  - **Run on the whole photo.** Crops, a narrow field of view, were worse: median 12.9°, signs 7/17.
+  - **2D faces: promising.** The normal maps (the middle column of each sheet) separate the faces clearly on most volumes: 104222's 3 faces, 103832, the wedge 110448 (ViT-S also splits off its end face), V03, V04, V05. ViT-S is about as clean as ViT-L. The crude k-means grouping (`normals_eval.segment`), not the model, merges faces on 103720 and V01's underside.
+  - **Angles straight from the normals: not usable.** Steep faces are squashed towards vertical: V04 top −80 → −25 to −32; 110448 top −40 → −20 to −26, bottom +53 → +40; 104222 bottom +30 → +19. The wall beside the volume is off by up to 34° (V02) and reads +14 to +18 on 110448, where the truth is +30.
+
+    | | Median \|err\| | Max | Sign right (\|truth\| ≥ 10°, missed = wrong) | Seconds per photo (PC CPU) |
+    |---|---|---|---|---|
+    | ViT-L | 10.3° | 48° | 8/17 | 13.5 |
+    | ViT-S | 9.5° | 55° | 9/17 | 5.2 |
+
+    22 faces measured, about 11 matched (the merges cause the misses).
+  - Sheets: `eval_vits_full/_sheet_1..3.jpg` (small), `eval_vitl_full/_sheet_1..3.jpg` (large). Each row: photo | normal map | grouped faces with angles. Per-face numbers: `rows.json` beside them.
+- **More truth than thought:** V01–V05's `volume.json` hold about 16 measured faces besides trial 1's 4. The angle checks above use 22.
+
+**Decisions** (recorded in spec: yes, the trial plan and results)
+- Agent's pick for (b): MoGe-2, by licence (MIT), sizes, and taking the known focal length.
+
+**Questions for the human** (asked 2026-12-05)
+1. **The faces in the middle column:** separated correctly on most volumes? If yes, the agent improves the grouping step (region growing on the normal map instead of k-means) and scores it against the 90% target on all 12.
+2. **The proposed approach:** MoGe-2 small finds the faces in the photo; each face's angle is measured from the burst photos and the bolt grid (the plan's "lift" stage); MoGe's own angles are not used. The cost is about +5 s per scan on a CPU server (far less with a GPU) and a new backend dependency: MoGe's code plus `utils3d_moge`, without its gradio and training extras. OK?
+3. **V02:** `detection_ids.B` = 11 outlines the plywood volume as well as the yellow one. Which volume was measured (V02 is recorded as yellow, curved)?
+
+**Known issues / context for the next session**
+- If the approach is agreed, move the scratch scripts into `backend/experiments/` first; the scratchpad can be cleared. The weights would then need downloading again (curl, as above).
+- MoGe on CPU prints harmless autocast warnings; `use_fp16=False` is set.
+- `normals_eval.py` rotates crop normals into the photo's frame; for whole-photo runs (`FULL=1`) no rotation is needed.
+- The learned-faces questions of 2026-12-04 stay on hold unless the MoGe route fails.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-04 · Slice 7c-2b (in progress): stop 1, finding ridges in 2D
 

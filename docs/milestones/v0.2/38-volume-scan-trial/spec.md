@@ -384,6 +384,19 @@ Slices 5–7 may be re-ordered once slice 4's numbers are in. Fallbacks if they 
         - **Wrong (6):** 111637 and 111917 (the pentagons; 111917 should have six apexes); V01_B (middle apex); V03_A (bolt holes taken as apexes, and its photo A has hand-drawn lines); V04_A (fitted the volume stacked on top); V05_A (one apex found, plus duplicate lines).
         - **Notes:** the prototype is `region_fit.py` (scratch, not in the repo). The "almost" failures are mostly the search (a second apex or link missed); the wrong ones are shapes outside the model, stacked volumes and low contrast.
       - **Accuracy target for step 1** (human, 2026-12-04): right ridges on at least 90% of volumes. It's checked first on the 10–11 local volumes (the trial scans and V01–V05); if accurate there, on a Roboflow export of #37's VOLUME labels (about 50 volumes, tuned on about 15 and judged once on the rest). The human judges each volume's ridges right or wrong.
+      - **Trial pretrained models before labelling** (human, 2026-12-05, after stop 1):
+        - **Why:** the learned-faces proposal (a face model from the 800-image set, pre-labelled with SAM) costs about 1.5–2 h of the human's correcting, and two pretrained routes may make it unnecessary.
+        - **(a) SAM on its own:** zero-shot face masks inside the volume outline. Weights through Ultralytics (no new package); approved.
+        - **(b) A surface-normal model** (DSINE, Metric3D or Depth Anything): faces from clustering the normals inside the outline, and their angles against `truth.json`. Approved as a dependency; the agent picks one by licence, size and speed and reports it.
+        - **Judged** on the 12 local photos on review sheets, by the human, against the 90% target. Angles only on trial 1's 4 measured faces, so a hint, not proof, until the gym visit to measure more volumes (the human can't go yet).
+        - **Then:** either one ≥ 90%: build on it. Neither: the learned-faces plan (its questions on hold until then).
+        - **Results** (2026-12-05, awaiting the human's judgement of the sheets; prototypes in the session scratchpad `faces/`):
+          - **(a) SAM 2.1-B: fails.** It sees each volume as one object; face masks are speckled. At most 1–2 of 12 plausible, with or without a brightness stretch.
+          - **(b) MoGe-2** (Microsoft, MIT code and weights; ViT-L 1.3 GB, ViT-S 140 MB), run on the whole photo with the known focal length (crops, a narrow field of view, were worse):
+            - **2D faces: promising.** The normal maps separate the faces clearly on most volumes, ViT-S about as well as ViT-L; the crude k-means grouping, not the model, merges faces (103720, V01).
+            - **Angles straight from the normals: not good enough.** Steep faces are squashed towards vertical (−80 → −25 to −32, −40 → −20 to −26), and the wall beside the volume is off by up to 34°. ViT-L: median error 10.3°, max 48°. ViT-S: median 9.5°, max 55°; 22 faces measured, 11 matched.
+            - **Speed on the PC's CPU:** ViT-S 5.2 s per photo, ViT-L 13.5 s.
+          - **V02:** `detection_ids.B` (11) outlines the plywood volume as well as the yellow one; which outline is V02 needs checking.
       - **Done when:**
         - The human's overlay notes are addressed on all 7 replays.
         - AC 1 and AC 7 hold, and AC 6 is unchanged.
