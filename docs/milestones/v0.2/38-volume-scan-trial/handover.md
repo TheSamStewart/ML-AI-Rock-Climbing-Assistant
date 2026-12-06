@@ -18,12 +18,12 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
 | 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
 | 7c-2 | Face outlines, approach A (7c items 6, 7; items 1–3 moved to 7c-2b after approach A's outlines were judged not good enough, human 2026-12-01) | ✅ Done 2026-12-04 (item 6: sweep counts a height only where half the frames that see the pixel see it; item 7: flat region gives no faces; the wedge/arc test passes; replay AC 6 6/7, AC 7 4/4, median 12.6°, max 27.3°) |
-| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: pretrained-model trials done 2026-12-05. SAM fails; MoGe-2 normals separate the faces well, but its angles aren't good enough. **3 questions for the human** (see the newest Slice log entry) |
+| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: pretrained-model trials done 2026-12-05; human judged the MoGe-2 sheets 2026-12-06 (about 2/12 right, 3 nearly). **Parked: accuracy target (degrees vs categories) and go/stop**, see the 2026-12-06 Slice log entry |
 | 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01). The last code slice, after 7c-3 (human, 2026-12-04) | ☐ To do |
 | 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
 
-**Needs from the human:** look at the MoGe-2 review sheets and answer the 3 questions in the newest Slice log entry (2026-12-05). The 2026-12-04 learned-faces questions are on hold unless MoGe fails. Also review 7c-1b and 7c-2 (committed), and the gym visit to measure more volumes when possible. Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
+**Needs from the human (ask at the start of the next #38 session):** the 3 parked questions in the 2026-12-06 Slice log entry. First, does coaching need exact face angles or a category per face? Then go/stop on face finding, and whether to reconsider climber tapping. The 2026-12-05 sheet review is done (2026-12-06), and its V02 question is answered (plywood volume). Also review 7c-1b and 7c-2 (committed), and the gym visit to measure more volumes when possible. Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -87,6 +87,42 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-06 · Slice 7c-2b (in progress): human review of the MoGe-2 sheets; questions parked
+
+**Status:** Blocked on the human's decisions below (asked 2026-12-06, parked by the human to ask again in a future session). Nothing built; only this entry and Status changed.
+
+**Context:** the session scratchpad from 2026-12-05 was cleared, so the MoGe venv and weights are gone. Rebuild from `backend/experiments/volume_faces/README.md` (about 10 min for ViT-S). The sheets in `backend/experiments/volume_faces/sheets/` are intact.
+
+**Human's verdicts on the ViT-S sheets** (`moge_vits_sheet_1..3.jpg`, right column = grouped faces), 2026-12-06:
+- **103720:** mostly right, but the bottom is found as one face; it has 3 (left, middle, right).
+- **103832:** two angles found on one face (very different); bottom face outlined correctly; the ridge comes out as its own face.
+- **104222:** correct (angles unsure).
+- **110448:** all faces found except the lower left one; that area is grouped with the yellow face.
+- **111637:** closest yet. Front face joined to yellow, but it is a different angle; left middle face under the hold missed; the bottom part goes red, which is wrong.
+- **111917** (same photo as 111637): not accurate, only 3 faces.
+- **113654:** blue and pink get the same angle but are clearly different faces; yellow right; green nearly (angles unsure).
+- **V01_B:** looks perfect (angles unsure).
+- **V02_B:** yellow and red right, but the volume on top confuses it; the volume is much larger than found. **Q3 answered: the big plywood volume was measured**, and the detection outline catches only part of it (a #37 detection problem, not faces).
+- **V03_B:** one face found; wrong, and its angle is the wall's.
+- **V04_B:** same-angle areas split into different faces; red, yellow, orange and purple right; blue overlaps orange.
+- **V05_B:** the yellow face's bottom part gets a separate angle that overlaps red; the red/green side makes no sense.
+
+**Agent's reading:** about 2 right (104222, V01), 3 nearly (110448, 111637, 103720), 5 lost to the k-means grouping (113654, V04, V05, 103832, and 111917, which differs from 111637 on the same photo, so the model isn't the cause), 1 to volume detection (V02), and 1–2 the normal map itself barely separates (V03, 103720's bottom).
+
+**Questions for the human (parked; ask at the start of the next #38 session)**
+1. **Accuracy target first:** does coaching need exact face angles in degrees, or the right **category** per face (slab / vertical / overhang / steep, about 15° bands, sign always right)? If categories are enough, ridges and outlines matter much less, and today's lift accuracy (median 12.6°, max 27.3°) is close already. If exact degrees are needed, the agent recommends pausing #38 and closing it as a trial.
+2. **Go or stop on face finding?** Options discussed:
+   - (a) One session: replace k-means with region growing on the MoGe normals (dev-only, no new dependency); the human re-judges the 12. Bar proposed: ≥ 9/12 right or nearly right to continue.
+   - (b) The learned-faces test: improved MoGe grouping makes pre-labels; the human corrects about 100 volumes from the 800-image retrain set (~45–60 min); the agent trains a first face model and tests on ~30 held-out + the 12. Bar proposed: ≥ 80% to continue towards 90%. Agent's honest guess: 75–90% reachable. Needs the retrain set exported from Roboflow (YOLO segmentation) into Downloads, or its project name.
+   - (c) Stop now: close #38 as a trial with a write-up; the app keeps the wall angle plus "volume here".
+3. **Reconsider climber tapping?** One tap per face would remove the hardest part (finding faces). Ruled out 2026-12-01; raised again by the agent as an alternative, not decided.
+
+**Known issues / context for the next session**
+- Neither route proves the angles: even perfect faces leave the lift stage at median 12.6°, max 27.3° on ~20 mostly in-sample faces. That needs the gym measuring visit (20–30 volumes with level readings) whatever is decided.
+- The 2026-12-05 question 2 (MoGe as a backend dependency) is superseded by question 2 above; any option keeps MoGe dev-only for now.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-05 · Slice 7c-2b (in progress): pretrained-model trials for the 2D faces
 
