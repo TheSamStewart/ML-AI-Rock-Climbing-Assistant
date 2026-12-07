@@ -22,11 +22,14 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7c-3 | Harder faces (faces off the wall, faces under holds) | ⏹ Dropped 2026-12-07 (taps cover them) |
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged | ⏸ Deferred 2026-12-07 until slice 10 settles which stages stay |
 | 8 | Gym trial 2 | ⏹ Replaced by slice 11 |
-| 9 | **Now.** Tap test on the PC: one simulated tap per measured face, grown into its outline ((a) scan's 3D points, or (b) MoGe normals), angle from the burst; bands | ☐ To do |
+| 9 | Tap test on the PC: one simulated tap per measured face, grown into its outline ((a) scan's 3D points, or (b) MoGe normals), angle from the burst; bands | ⏹ Failed 2026-12-07 (real photos: signs 7/13, bands 3/14; synthetic 29/30). COLMAP test: better poses don't help. **Code and tests removed** (human, 2026-12-07); `taps.json` kept for 9b. See the 2026-12-07 slice 9 entry |
+| 9b | **Next (proposed, parked).** Claude judges standable faces: per volume, which faces you can stand on and roughly how wide, as text; the coaching AI decides if they're usable | ☐ Waiting on the human (key, right answers, marker fixes, foot size) |
 | 10 | Tapping in the app; `/dev/volume-scan` uses the taps | ☐ To do (after 9 passes) |
 | 11 | Gym visit: scan and tap 15–25 volumes, level readings on each face and the wall beside it | ⏳ Waiting on the human (after 10) |
 
-**Needs from the human (2026-12-07):** nothing before slice 9; then judge its sheets. The 2026-12-06 questions are answered by the redesign (bands; tapping; go). Later: the slice 11 gym visit (bolt spacing 25 cm), and, if slice 9 picks option (b), whether MoGe becomes a backend dependency.
+**Needs from the human (2026-12-07, after slice 9):** for slice 9b, the four items in the 2026-12-07 slice 9 entry's "Needs from the human" (API key, right answers per face, two marker fixes, minimum foot size). Also: pause face angles and move to #41, or run 9b first.
+
+**Earlier (2026-12-07, before slice 9):** nothing before slice 9; then judge its sheets. The 2026-12-06 questions are answered by the redesign (bands; tapping; go). Later: the slice 11 gym visit (bolt spacing 25 cm), and, if slice 9 picks option (b), whether MoGe becomes a backend dependency.
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -54,7 +57,12 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
   - time the rest stage by stage
 - **Estimate:** 20 s → ~8–10 s for the wedge, depending on the server's cores.
 
-**Final clean-up at the end of #38** (human, 2026-12-07): before closing the issue, remove everything the finished feature no longer uses. Likely candidates: the automatic face finder in `volume_scan.py` once taps replace it (base-edge faces, dense-fit faces, the flat-region check if unused), `backend/experiments/volume_faces/` if slice 9 picks option (a), stale constants, tests and spec contract entries for removed code, and the field-capture zip. Run the full suite and the replay after.
+**Final clean-up at the end of #38** (human, 2026-12-07): before closing the issue, remove everything the finished feature no longer uses. Run the full suite, tsc and lint after.
+- **The burst scan, if 9b / #41 don't use it** (human, 2026-12-07: keep until 9b's result, then clean up). All committed, so recoverable from git:
+  - backend: `wall_analysis/volume_scan.py`, `tests/test_volume_scan.py`, `accuracy_checks/eval_volume_scan.py`, `experiments/two_photo/`, `experiments/volume_faces/` (MoGe scripts and sheets), the `/dev/volume-scan` endpoint in `api/main.py`;
+  - app: the "Scan volume faces (test)" button and face overlay in `components/PhotoPreview.tsx`, `components/VolumeScanCamera.tsx`, `hooks/useVolumeScan.tsx`, `api/volumeScan.tsx`.
+- Keep the measured data: `field_captures_volumes/` (`truth.json`, V01–V05, `taps.json` if 9b used it) and the gitignored trial scans.
+- Also: stale constants, spec contract entries for removed code, and `backend/field_captures_scans.zip` (the human's; ask first).
 
 **At the end of #38** (human, 2026-12-01): fetch origin and resolve any conflicts with `main` before the PR. The agent fetches and reports the conflicts; merging needs the human's go-ahead (`docs/Agents.MD`: source control is the human's).
 
@@ -92,6 +100,103 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-07 · Slice 9 (in progress): tap test fails on real photos; COLMAP test; standable-faces plan
+
+**Status:** Partial. The tap path is built and passes on synthetic walls, but fails AC 9 on the local photos. An offline test shows better camera poses (what native AR would give) don't fix it. Parked on the human's choice: pause face angles and move to #41, or first try slice 9b (Claude judges standable faces). Uncommitted; not reviewed; no `/handover` run yet.
+
+**Removed afterwards (human, 2026-12-07: "remove any tests and anything we aren't using"):** `volume_scan.py` is back to its committed version, and `tests/test_volume_taps.py` and `accuracy_checks/eval_volume_taps.py` are deleted. The spec's slice 9 contract and AC 8–9 are marked removed. Kept: `field_captures_volumes/taps.json`, which slice 9b's numbered markers use; its `_help` now says so. It was never committed, so it isn't in git; the list below is the record of what was built.
+
+**What changed (built, then removed)**
+- `backend/wall_analysis/volume_scan.py`:
+  - `scan_volume(..., taps=None)`.
+  - `band()` and `_tap_faces`, `_tap_labels`, `_seed_plane`.
+  - Constants `TAP_*` and the reasons.
+  - The automatic faces keep their plane (`_c`, `_n`, `_support`, popped before return) so taps can pick them.
+  - With `taps=None` the automatic path is unchanged. `_base_edge_faces` is byte-for-byte as committed.
+  - `_fit_plane` gained `min_points` (default unchanged).
+- `backend/accuracy_checks/eval_volume_taps.py` (new, dev-only): the tap replay and scoring, with review sheets. The measured outlines are drawn in thin white on the trial-1 sheets.
+- `backend/field_captures_volumes/taps.json` (new): one tap per measured face.
+  - Trial 1: the most-inside point of each truth polygon.
+  - V01–V05: placed by the agent on photo B, **not yet confirmed**.
+- `backend/tests/test_volume_taps.py` (new, Tester): 30 tests from the slice 9 contract and AC 8.
+- `spec.md`:
+  - the slice 9 approach decision (option (a)), the taps contract, AC 8 and AC 9;
+  - the V01–V05 mini-burst and tap-placement decisions.
+
+**How the tap path ended up (three tries, 2026-12-07)**
+1. **Each tap fitted its own plane from the points near it** (base edge or free plane, chosen by residual). Faces were merged early.
+   - Real photos: signs 8/13, bands 4/14.
+   - The synthetic box's +20° face came out −26° (the Tester's 2 failures).
+2. **The same, then a refit on each face's whole outline**, with the base edge chosen from the outline. Edges were picked wrongly on the wedge; signs 5/13.
+3. **Each tap picks the base edge or free plane that fits most points near it.** Signs 7/13. A small patch fits a plane through almost any edge, so the count can't choose.
+4. **Final: each tap picks one of the automatic faces' planes** (fitted over the whole volume): the one fitting the most points near the tap, if at least `TAP_PICK_FRAC` (30%) of them. Otherwise it falls back to its own small fit, marked low confidence. Outlines come from the chosen planes: each pixel shows the face whose plane its ray enters last (convex volume), with the nearest tap as fallback.
+
+**Results (final version)**
+- **Synthetic (`tests/test_volume_taps.py`): 29/30 pass.** Every face is found with the right angle and band.
+  - Fails: `test_outlines_inside_the_volume_and_not_overlapping[s_box_over20]`. Two outlines overlap by 5.2%; the limit is 2%.
+- **Real photos (`eval_volume_taps`): fails AC 9.**
+  - Sign right 7/13 faces with |measured| ≥ 10°; band right 3/14; median error 33.6°, max 115°.
+  - Not scanned, 8 faces:
+    - V02 and V03: photos A, B and edge don't line up; 0.5–1 m apart is too far.
+    - V05: no bolt holes found.
+  - Trial 1 per face, measured → app:
+    - 104222: left −48 → −55, right +7 → +24, bottom +30 → −66.
+    - 110448: top −40 → +40, bottom +53 → +51.
+  - The automatic faces under the taps are closer on trial 1: −55 / −6 / +57 and −37 / +59. But those thresholds were tuned on these same 5 faces.
+  - V01 and V04 are mostly wrong.
+- **Human, 2026-12-07, on the 104222 sheet:** the red (left) face is too small, and yellow (bottom) takes over where red should be. The outlines come from the planes, so a wrong plane puts the ridge in the wrong place. Outlines are only as good as the angles.
+
+**COLMAP test (human asked: can native AR be tested without a dev build?)**
+- **What:** COLMAP (pycolmap 4.2.1, in a scratch venv, not a project dependency) worked out every camera pose on the 2 measured trial scans. The lens was fixed at 2884 px.
+  - 104222: 9/9 images; 110448: 10/10. Reprojection about 1.15 px.
+  - The poses were swapped into the sweep by a dev script; the bolt grid still set the wall and the scale.
+- **Our poses already match COLMAP's for the frames we use.** Distance from the photo, cm:
+  - 104222: ours 12, 13, 116, 171, 211; COLMAP 11, 14, 66, 117, 176, 218, 277, 290.
+  - 110448: ours 40, 53, 70, 117, 162, 230, 293; COLMAP 39, 48, 65, 112, 162, 191, 237, 267, 299.
+  - The wall planes differ by 4–7°, but COLMAP's wall fit is weak (54/205 and 75/429 inliers).
+- **Faces with COLMAP's poses: no better.** 104222: right +71, bottom −72, left not found. 110448: top +37, bottom +53. The automatic faces come out about the same as with our poses.
+- **Conclusion:** the camera poses aren't the weak part, so native AR (which improves only poses) wouldn't fix the faces. The weak part is the sweep's 3D points: matching plain volume surfaces between photos. The only thing that would replace them is a real depth sensor (LiDAR, Pro iPhones only; untested; its 256×192 depth may be too coarse for volumes).
+- **Scripts:** scratch only, in `C:\Users\samst\AppData\Local\Temp\claude\a1007c097154ef0c\1f74882a-0111-4da1-8dc6-f3f2ce88b3c5\scratchpad\colmap\` (`sfm.py`, `inject.py`). Copy them into `backend/experiments/` if they're wanted again.
+
+**What we can give the coaching AI reliably today** (agreed in discussion, 2026-12-07)
+- The volume exists, and its outline (YOLO; some volumes missed or part-outlined, see #37).
+- Its width and height in cm; its position on the wall (height, distance to other holds); the wall angle there.
+- Which holds sit on it, and where on it in 2D ("upper left", "near the top point").
+- Its outline shape (2D) and colour.
+- **Not reliable:** which faces you can stand on, face angles, depth.
+- Until those are measured, the text says "face angles unknown, don't assume any part is standable".
+
+**Proposed slice 9b: Claude judges standable faces (human, 2026-12-07)**
+- **The human's simplification:** the agent only finds the **standable** faces. That can be any side face or the front face. Standable means:
+  - the face points up enough: too steep or incut and the foot slips;
+  - it's big enough for a foot.
+- The coaching LLM then decides from the rest of the data whether it's usable. So the output is text per volume (for example "top face standable, about 40 cm wide"), with no outlines and no exact angles.
+- **Maths note:** "steep enough" is against gravity, not the wall. The face's tilt off the wall plus the wall angle gives it, so the wall angle goes in the prompt.
+- **Version A, judgement only:** the volume crop with numbered markers on each measured face, the wall angle and the volume's size in cm. Per marker: standable yes/no, rough width in cm, confidence, a one-line reason.
+- **Version B, find and judge, as the product would:** the crop with no markers. The model lists the standable faces in words, with widths; the human judges the answers.
+- **Models:** Opus 5.5 and Sonnet 5.5, three runs each. Read the `claude-api` skill first (model ids, structured outputs, images).
+- **Proposed pass mark:** ≥ 85% of faces right, and no "standable" on a face that points down.
+- **Cost and scope:** about £1–3, one session. A dev-only script in `backend/experiments/volume_faces/`; nothing in the app or server.
+- **Honest expectation:** published orientation benchmarks put image models at about 40–55%. The yes/no question, the strong shading and the given wall angle should help. 22 faces is small, so a pass would justify a bigger test, not shipping.
+- **Privacy:** only volume crops of these gym photos go to the API. The sheets show no people.
+
+**Needs from the human (for 9b)**
+1. `ANTHROPIC_API_KEY` in the repo-root `.env` (not set on this PC; don't paste it into chat).
+2. **The right answers:** for each measured face (trial-1 104222 and 110448, V01–V05), is it standable: yes, no, or smear only?
+3. **Fix two of the agent's markers** on `C:\Users\samst\AppData\Local\Temp\claude\a1007c097154ef0c\1f74882a-0111-4da1-8dc6-f3f2ce88b3c5\scratchpad\taps\confirm_taps.jpg` (scratch, regenerate with `taps/confirm.py` if cleared):
+   - V04 marker 3 ("top") is on the wall above the volume, outside the detection outline.
+   - V05 marker 4 ("right") is on the volume's edge.
+
+   Check the rest.
+4. **The minimum size for a foot** (for example 8 cm deep), for the prompt.
+5. **Decide:** run 9b first, or pause face angles and move to #41.
+
+**Known issues / context for the next session**
+- `volume_scan.py` is identical to the last commit, so its tests are unchanged (the full suite passed, 303 passed, 4 skipped, on a run that included the earlier tap code).
+- **Scratch only:** the COLMAP venv and the run outputs (`taps/run1..4.json`, the sheets) are in the scratchpad.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-07 · Redesign: tap each face (no slice; plan and clean-up)
 
