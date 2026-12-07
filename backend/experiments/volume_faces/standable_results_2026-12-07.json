@@ -1,0 +1,1600 @@
+{
+ "tokens": {
+  "claude-opus-5-5": [
+   50289,
+   19583
+  ],
+  "claude-sonnet-5-5": [
+   50289,
+   5975
+  ]
+ },
+ "volumes": [
+  {
+   "key": "2026-11-27_104222_ab74269e",
+   "wall_deg": null,
+   "truth": [
+    {
+     "face": "left",
+     "standable": "stand",
+     "angle_deg": -48
+    },
+    {
+     "face": "right",
+     "standable": "smear",
+     "angle_deg": 7
+    },
+    {
+     "face": "bottom",
+     "standable": "no",
+     "angle_deg": 30
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 70,
+        "confidence": "medium",
+        "reason": "Brightly lit upper face of the pyramid tilts back and points up. It is wide enough for a forefoot stand, though the shallow volume limits depth."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 75,
+        "confidence": "medium",
+        "reason": "Right face points mostly sideways, so it is usable only by pressing or smearing a foot against it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 80,
+        "confidence": "medium",
+        "reason": "Lower face is slightly shaded and points down and out, so it suits a press or smear only, not a stand."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 949
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 55,
+        "confidence": "medium",
+        "reason": "Upper face of the pyramid tilts back and points up, with enough depth near the apex to weight a foot."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 65,
+        "confidence": "medium",
+        "reason": "Right face points mostly sideways, so it only takes friction or a sideways press, not a stand."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 65,
+        "confidence": "medium",
+        "reason": "Lower-left face points down and out, so a foot can only press against it, not stand."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 1540
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 45,
+        "confidence": "medium",
+        "reason": "The upper-left face of this low pyramid tilts up and outward by about 30 degrees, which is too steep and shallow to stand on but good for a friction smear."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 45,
+        "confidence": "medium",
+        "reason": "The large right-side face points mostly sideways, so a foot can press against it but cannot weight it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 50,
+        "confidence": "medium",
+        "reason": "The lower face points down and out, so it is only usable for pressing a foot against, not for standing."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 934
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Upper-left facet slopes up from the apex toward the top edge, but the pyramid is shallow and the face is steep and narrow, so it only gives friction."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Right facet points mostly sideways and outward from the wall, so a foot can press or smear on it but not stand."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Lower facet points down and outward, so it can only be pressed or smeared with a foot."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 249
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Upper-left facet slopes up and back from the apex toward the top edge; it is fairly steep and narrow, so it only works as a friction smear."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Right facet is a broad textured face that leans only slightly off the wall plane, so a foot can press or smear on it but cannot stand."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Lower-left facet slopes down and out from the apex, so it is slightly overhanging; a foot can only press or friction on it."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 266
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "steep slab",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Upper-left facet of the pyramid slopes up and back from the apex toward the top edge; it is fairly steep and narrow, so it only gives friction for a smear."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Large right facet tilts back from the apex, a moderate slope with a textured surface; the angle is unclear but it is too steep to stand on, so it works for friction."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Lower-left facet slopes back from the apex toward the bottom-left edge, a moderate slab that can take a smeared foot but has no ledge to stand on."
+       }
+      },
+      "usage": {
+       "in": 1764,
+       "out": 293
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "2026-11-27_110448_f0775720",
+   "wall_deg": 30,
+   "truth": [
+    {
+     "face": "top",
+     "standable": "stand",
+     "angle_deg": -40
+    },
+    {
+     "face": "bottom",
+     "standable": "no",
+     "angle_deg": 53
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 140,
+        "confidence": "low",
+        "reason": "Lit upper face of a long diagonal wedge on a 30\u00b0 overhanging wall. It tilts up only a little and slopes along its length, so a foot can smear on it but not stand."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 140,
+        "confidence": "medium",
+        "reason": "Darker lower face pointing down and out on an overhanging wall. A foot can only press against it, for example as a toe press or bicycle; it cannot be stood on."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 738
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 140,
+        "confidence": "low",
+        "reason": "Lit, chalked upper face of the long wedge tilts upward despite the 30\u00b0 overhanging wall, and appears deep enough for a forefoot along its length."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 130,
+        "confidence": "medium",
+        "reason": "Darker lower front face points out and down on the overhanging wall, so it is only usable for pressing or smearing a foot against it."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 733
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 125,
+        "confidence": "medium",
+        "reason": "Lit upper face tilts up off a 30\u00b0 overhanging wall to roughly vertical and slopes diagonally along its length, so it takes friction but won't hold a stand."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 130,
+        "confidence": "low",
+        "reason": "Darker lower face points down off the overhanging wall; a foot can only press against it, it can't be stood on."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 833
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Top face of a long triangular volume on a 30 degree overhanging wall; it tilts up only slightly relative to gravity, so it is near vertical and too steep to stand on, but a foot can smear it. Chalk marks show it is used."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "no",
+        "band": "roof",
+        "width_cm": 20,
+        "confidence": "medium",
+        "reason": "Lower face in shadow points downward on the overhanging wall, so no footing; a foot would only press against it awkwardly."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 209
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Narrow top face of an elongated triangular volume on a 30-degree overhanging wall; it tilts up only slightly relative to gravity and is too steep to stand on, but a foot can press or friction on it. Chalk marks suggest hand use."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "no",
+        "band": "roof",
+        "width_cm": 18,
+        "confidence": "medium",
+        "reason": "Lower face is in shadow and points down and outward on an overhanging wall, so it is an underside with nothing to push a foot against."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 214
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Narrow top face of an elongated triangular volume on a 30-degree overhanging wall; it tilts up only slightly relative to gravity and is only about 10 cm deep, so it works as a friction smear but not a stand."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 60,
+        "confidence": "low",
+        "reason": "Lower face pointing outward and down on the overhanging wall; too steep to stand on, but a foot can be pressed against it."
+       }
+      },
+      "usage": {
+       "in": 2075,
+       "out": 206
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "V01_B",
+   "wall_deg": 0,
+   "truth": [
+    {
+     "face": "top",
+     "standable": "stand",
+     "angle_deg": -51
+    },
+    {
+     "face": "lower left",
+     "standable": "no",
+     "angle_deg": 17
+    },
+    {
+     "face": "underside, left of centre",
+     "standable": "no",
+     "angle_deg": 30
+    },
+    {
+     "face": "underside, right of centre",
+     "standable": "no",
+     "angle_deg": 30
+    },
+    {
+     "face": "lower right",
+     "standable": "no",
+     "angle_deg": 21
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 120,
+        "confidence": "medium",
+        "reason": "Large main face facing out and near vertical. It is good for friction smears but too steep to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Narrow lower-left chamfer that angles down and out. It can only be pressed with a foot."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 45,
+        "confidence": "medium",
+        "reason": "Bottom chamfer facing down. It is a usable surface to press a foot against but has no standing edge."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 50,
+        "confidence": "medium",
+        "reason": "Lower-right chamfer pointing downward. It allows pressing or toe-scumming but not weighting from above."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Tapering lower chamfer near the right tip that faces down. It is barely wide enough for a pressing smear."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 1059
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 90,
+        "confidence": "medium",
+        "reason": "Large main front face that is near vertical with no ledge, so it is good for friction smears but too steep to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 15,
+        "confidence": "low",
+        "reason": "Small lower-left bevel angled down and sideways, usable only by pressing a foot against it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Shaded bottom bevel pointing down, so a foot can press on it but cannot weight it from above."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Shaded lower-right bevel facing down, usable as a press or smear only."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Narrow edge bevel that is near vertical, with just enough surface for a smear and no standing depth."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 1212
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 95,
+        "confidence": "medium",
+        "reason": "Large, evenly lit main face that looks near-vertical; good for friction smears but too steep to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Narrow lower-left bevel angled down and out; usable only as a pressing smear."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 40,
+        "confidence": "medium",
+        "reason": "Bottom bevel in slight shadow, pointing down; a foot can press against it but not weight it."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Lower-right bevel facing down and out; enough surface to press a foot against."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 18,
+        "confidence": "low",
+        "reason": "Narrowing right end of the lower bevel, angled down; small smear only."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 1053
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 55,
+        "confidence": "medium",
+        "reason": "Large yellow top face tilts back from the wall at a moderate slab angle, with enough area for a friction smear; probably too steep to stand on flat."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "low",
+        "reason": "Small narrow side facet near the left corner, roughly vertical; a foot could press on it but not stand."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Lower front facet is steep to vertical, so only a foot pressed against it for friction works."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Right lower facet is steep and near vertical; usable only for pressing a foot or smearing."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 10,
+        "confidence": "low",
+        "reason": "Narrow edge on the right side near the tip; slab-like but too thin to stand on, only a smear at most."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 394
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "Large yellow top face tilts up and back, but at roughly 40 degrees from vertical it is too steep to stand on, so a foot can only smear on it."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "low",
+        "reason": "Narrow left edge facet is close to vertical and faces sideways, so a foot can only press against it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Lower front facet is steep and near vertical or slightly angled, usable for pressing or smearing but not standing."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Lower right facet is steep and near vertical, so only pressing or smearing is possible."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Narrow right-end edge facet is steep and near vertical, so it only offers a press or smear."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 397
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "Large yellow top face tilts up and back, but at roughly 40-50 degrees it is too steep to stand on, so it works as friction smear only."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "low",
+        "reason": "Small narrow facet at the left edge, close to vertical; usable only by pressing a foot against it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "low",
+        "reason": "Lower front facet is near vertical or slightly slabby and wide enough to press or smear a forefoot on, but it is not standable."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Right lower facet is angled near vertical and faces sideways, so it allows a pressed foot only."
+       },
+       "5": {
+        "marker": 5,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 12,
+        "confidence": "low",
+        "reason": "Narrow edge region near the right tip that tilts back slightly; it only gives a small friction smear."
+       }
+      },
+      "usage": {
+       "in": 2245,
+       "out": 404
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "V02_B",
+   "wall_deg": 0,
+   "truth": [
+    {
+     "face": "front/underside",
+     "standable": "smear",
+     "angle_deg": 10
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 45,
+        "confidence": "medium",
+        "reason": "Lit triangular side face pointing sideways at roughly vertical, with no ledge to weight, so it only takes a pressing or friction smear."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 353
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "A large right-side face of the box volume that points sideways and toward the viewer and sits near vertical, so it gives a broad surface to press or smear a foot on but no ledge to stand on."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 353
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "A large, lit side face of the wedge that points sideways and sits near vertical; there is plenty of surface to press or smear a foot against, but no upward-facing ledge to stand on."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 369
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 60,
+        "confidence": "low",
+        "reason": "Marker 1 is on the right triangular side face. It looks tilted down and sideways at a moderate overhang, with no ledge. A foot could press or smear on the plywood, but it can't stand on it."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 117
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 60,
+        "confidence": "low",
+        "reason": "Marker 1 sits on the right-hand triangular side face. It looks like a plain wooden panel that runs roughly perpendicular to the wall and points sideways, so it is about vertical. A climber could press a foot against it, but it offers no ledge to stand on."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 137
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 60,
+        "confidence": "low",
+        "reason": "Marker 1 is on the right-hand triangular side face of the volume. It slopes down and out from the upper ridge toward the lower edge, so it is a modest overhang or steep face. A foot can press or friction on it, but it is too steep to stand on."
+       }
+      },
+      "usage": {
+       "in": 3934,
+       "out": 133
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "V03_B",
+   "wall_deg": 11,
+   "truth": [
+    {
+     "face": "left",
+     "standable": "smear",
+     "angle_deg": 19
+    },
+    {
+     "face": "right",
+     "standable": "smear",
+     "angle_deg": 4
+    },
+    {
+     "face": "underside",
+     "standable": "smear",
+     "angle_deg": null
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "medium",
+        "reason": "Narrow left side face points sideways off the wall; good to press a foot against, but there is no upward-facing ledge to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "Large front face is near-vertical on an 11\u00b0 overhanging wall; a friction smear works, but it is not standable."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Lower face appears to angle downward toward the wall; a foot can only press or smear on it."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 895
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "low",
+        "reason": "Narrow side face angled sideways along the left edge. It has nowhere to stand but could take a sideways foot press or smear."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 70,
+        "confidence": "medium",
+        "reason": "Large front face, roughly vertical on an +11 degree wall. It has plenty of surface for friction smearing but no up-facing ledge to stand on."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Lower part of the front face (or a slightly down-facing facet) near the bottom point. It is still wide enough for a forefoot smear, but there is no standing surface."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 1159
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 8,
+        "confidence": "low",
+        "reason": "Narrow side face pointing left; only enough for pressing a foot sideways against it, with no upward-facing ledge."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Large main face, roughly vertical on an 11\u00b0 overhanging wall, so it gives friction smears but no surface to stand on."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Lower face that seems to angle downward toward the bottom tip; a foot could only press or smear against it."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 1079
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 8,
+        "confidence": "low",
+        "reason": "Narrow ridge or edge between the two faces of the triangular volume; it is steep, with very little depth and no flat footing, so a foot can only press or smear against it."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Large planar face that sits close to the wall angle of +11, tilted slightly further out. It is too steep to stand on but gives enough surface for friction smearing."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "medium",
+        "reason": "Lower part of the same planar face, narrowing toward the tip. It is slightly overhanging, so it gives friction only, with no standing depth."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 288
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "low",
+        "reason": "Marker sits on the narrow left edge strip of the triangular volume; it is a thin sloping facet that could take a foot pressed against it but is too narrow to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 40,
+        "confidence": "medium",
+        "reason": "Large flat main face of a shallow wedge on an 11 degree overhanging wall; it is tilted slightly more forward than the wall, so it only offers friction or pressing for a foot, not a stand."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 25,
+        "confidence": "medium",
+        "reason": "Lower tip of the same flat main face, which points slightly down and out on the overhanging wall; it is usable by friction only."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 297
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "low",
+        "reason": "Marker sits on the narrow left edge/bevel of the triangular volume; it faces mostly sideways, so a foot can only press or smear on it, with no depth to stand."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 50,
+        "confidence": "medium",
+        "reason": "Large flat triangular face lying close to the wall at about the wall angle (+11), slightly overhanging; wide enough for friction, but it is not a standable surface."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Lower part of the same flat face near the tip, with the same slightly overhanging angle as the wall; only friction smearing is possible, with no ledge to stand on."
+       }
+      },
+      "usage": {
+       "in": 2401,
+       "out": 298
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "V04_B",
+   "wall_deg": 0,
+   "truth": [
+    {
+     "face": "upper right",
+     "standable": "no",
+     "angle_deg": -42
+    },
+    {
+     "face": "front (hexagon)",
+     "standable": "no",
+     "angle_deg": 48
+    },
+    {
+     "face": "top",
+     "standable": "stand",
+     "angle_deg": -80
+    },
+    {
+     "face": "bottom right",
+     "standable": "no",
+     "angle_deg": null
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 40,
+        "confidence": "medium",
+        "reason": "Large upper face sloping from the outer edge up to the wall, tilted back but likely too steep for a weighted stand; good friction smear."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 40,
+        "confidence": "low",
+        "reason": "Near the upper-left edge of the same sloping top face; tilted back but steep, so it works as a smear rather than a stand."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 25,
+        "confidence": "medium",
+        "reason": "Front-lower face angling back toward the wall, pointing down and out; a foot can only press against it."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Narrow side face pointing sideways, roughly vertical; usable only to press or smear a foot against it."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 1145
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Large upper face sloping back from the wall at roughly 35-45 degrees; too steep to stand on reliably, but good for friction smearing."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Lower front face under the outer edge points outward and down, and the pink hold covers much of it; only pressable as a smear."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Same upper sloping face as marker 1, near its left edge; a friction slope rather than a ledge."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "medium",
+        "reason": "Shaded right side face points sideways and is near vertical; usable only by pressing a foot against it."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 1185
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 60,
+        "confidence": "medium",
+        "reason": "Large upper face tilting back from the wall's top point to the front edge; too steep to stand on securely but good for friction."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 55,
+        "confidence": "low",
+        "reason": "Upper part of the same up-tilted face near its left edge; a friction slope rather than a ledge."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 45,
+        "confidence": "medium",
+        "reason": "Front face below the top edge, near vertical; only usable for pressing or smearing a foot."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 25,
+        "confidence": "medium",
+        "reason": "Right side face pointing sideways; a foot can press against it but cannot stand on it."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 1266
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Large top face with bolt holes slopes up and away from the wall at roughly 30-40 degrees, with enough depth to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "no",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Marker is on the pink hold bolted to the front face, which points outward and down; it is not part of the volume and the underlying face is blocked by the hold."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Upper left part of the top face is a slab-angle surface that is deep enough to stand on, though it is seen at a steep angle."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Right side face is steep and faces sideways, so a foot can only be pressed or smeared against it, not stood on."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 344
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 35,
+        "confidence": "medium",
+        "reason": "Large top face of the wedge tilts up and back from the wall, about 30-40 degrees, with enough depth to stand on, though chalk may make it slick."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "no",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Marker sits on the pink hold bolted to the front of the volume, which is not a face of the volume. The area around it points outward with no usable foot surface."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "steep slab",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Upper-left part of the top face runs away from the viewer, so it is steeper to read and foreshortened. It is a narrow ledge-like edge, best for friction or a toe."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 25,
+        "confidence": "medium",
+        "reason": "Right side face is roughly perpendicular to the wall and points sideways, so a foot can only press against it, not stand."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 372
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "stand",
+        "band": "slab",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Large top face of the wedge points up and outward at a moderate slab angle, with plenty of depth (bolt holes visible), so a foot can stand on it."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "no",
+        "band": "vertical",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Marker sits on the pink hold bolted to the volume's lower face, not on the volume itself; the face under it is near vertical and mostly taken up by the hold."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "steep slab",
+        "width_cm": 12,
+        "confidence": "low",
+        "reason": "Narrow upper left edge facet near the top is tilted well back but is thin and sloped; a foot could only smear on it."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "medium",
+        "reason": "Right side face is lit and slopes away facing downward and sideways, so it is usable only by pressing a foot against it, not standing."
+       }
+      },
+      "usage": {
+       "in": 1539,
+       "out": 362
+      }
+     }
+    ]
+   }
+  },
+  {
+   "key": "V05_B",
+   "wall_deg": 0,
+   "truth": [
+    {
+     "face": "top",
+     "standable": "smear",
+     "angle_deg": -17
+    },
+    {
+     "face": "middle front",
+     "standable": "smear",
+     "angle_deg": 1
+    },
+    {
+     "face": "right",
+     "standable": "smear",
+     "angle_deg": 0
+    },
+    {
+     "face": "bottom",
+     "standable": "smear",
+     "angle_deg": 29
+    }
+   ],
+   "runs": {
+    "claude-opus-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 20,
+        "confidence": "medium",
+        "reason": "Long, gently tilted upper bevel that points up and out, but only about 20 degrees back from vertical, so it gives friction rather than a ledge to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 20,
+        "confidence": "high",
+        "reason": "Main front face runs parallel to the vertical wall, so it is only usable as a flat smear."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "low",
+        "reason": "Narrow right side face points sideways; about 10 cm of depth is enough to press or edge-smear a foot against."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Lower bevel angles down toward the wall, so it can only be pressed against with a foot, not stood on."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 897
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 25,
+        "confidence": "medium",
+        "reason": "Long top bevel tilted back only modestly from the wall. Too steep and shallow to stand on, but good for friction smearing."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "high",
+        "reason": "Main front face sits parallel to the vertical wall. It can only be smeared with a pressing foot."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 6,
+        "confidence": "medium",
+        "reason": "Narrow right side face pointing sideways. Usable only by pressing or edging a foot against it."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 15,
+        "confidence": "medium",
+        "reason": "Lower bevel faces down and left, so it is not standable. A foot can press against it."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 964
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 22,
+        "confidence": "medium",
+        "reason": "Upper bevel tilts back toward the wall and points up at a moderate slab angle, too steep and shallow for a real stand but good friction."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 25,
+        "confidence": "high",
+        "reason": "Main front face is near vertical and parallel to the wall, so it only works as a flat smear."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 10,
+        "confidence": "medium",
+        "reason": "Narrow right side face points sideways and can only be pressed against with a foot."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 22,
+        "confidence": "low",
+        "reason": "Lower bevel points down, so a foot can only press or toe against it, with no standing."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 867
+      }
+     }
+    ],
+    "claude-sonnet-5-5": [
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 22,
+        "confidence": "low",
+        "reason": "Upper face of the volume is tilted back a little from the wall, probably 20-30 degrees. That is too steep to stand on but gives friction for a smear."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Broad main face sits nearly parallel to the wall, so a foot can only smear or press on it."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "no",
+        "band": "vertical",
+        "width_cm": 5,
+        "confidence": "low",
+        "reason": "Thin edge strip on the right side of the volume, too narrow for a foot to use."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 20,
+        "confidence": "low",
+        "reason": "Lower chamfered face angles down and out from the wall, so a foot can only press against it. Shadow suggests it points downward."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 325
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Upper face of this flat-ish elongated volume seen nearly face-on; it leans back only slightly off the wall, so it offers friction for a smear but no ledge to stand on."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "low",
+        "reason": "Large main face of the volume, nearly parallel to the wall and textured; it works for a foot smear but has no depth to stand on."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "no",
+        "band": "vertical",
+        "width_cm": 4,
+        "confidence": "low",
+        "reason": "Thin right-hand edge strip of the volume, too narrow for a forefoot and not angled to stand on."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "slab",
+        "width_cm": 22,
+        "confidence": "low",
+        "reason": "Lower chamfered facet tilts upward and is lit like a slab, so a foot can friction on it, but it is shallow and too small to stand on."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 356
+      }
+     },
+     {
+      "faces": {
+       "1": {
+        "marker": 1,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Upper face of the flat-wall volume tilts only slightly off the wall, so it is a near-vertical friction smear with no standing depth."
+       },
+       "2": {
+        "marker": 2,
+        "standable": "smear",
+        "band": "vertical",
+        "width_cm": 30,
+        "confidence": "medium",
+        "reason": "Large main face is nearly flush with the vertical wall, so it works for a friction smear but not for standing."
+       },
+       "3": {
+        "marker": 3,
+        "standable": "no",
+        "band": "vertical",
+        "width_cm": 3,
+        "confidence": "low",
+        "reason": "Dot sits on the thin side edge of the volume, which is too narrow for any foot use."
+       },
+       "4": {
+        "marker": 4,
+        "standable": "smear",
+        "band": "overhang",
+        "width_cm": 25,
+        "confidence": "low",
+        "reason": "Lower chamfered face is angled down and out in shadow, so a foot can only press against it."
+       }
+      },
+      "usage": {
+       "in": 2805,
+       "out": 314
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

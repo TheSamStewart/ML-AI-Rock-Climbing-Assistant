@@ -1,133 +1,150 @@
 {
- "_help": "#38: one marker per measured face, normalised on the photo (trial 1: photo.jpg; V01-V05: photo B, upright). face = the measured face's name in truth.json / volume.json. Trial-1 markers: the most-inside point of the truth polygon. V01-V05: placed by the agent, not yet confirmed by the human (V04 #3 and V05 #4 are known wrong). Made for slice 9 (tap test, removed 2026-12-07); kept for slice 9b's numbered markers.",
+ "_help": "#38: one marker per measured face, normalised on the photo (trial 1: photo.jpg; V01-V05: photo B, upright). face = the measured face's name in truth.json / volume.json (V04 'bottom right' has no level reading). checked = placed or confirmed by the human with experiments/volume_faces/check_markers.py (2026-12-07). Used by slice 9b's numbered markers.",
  "taps": {
   "V01_B": [
    {
     "x": 0.45311,
     "y": 0.42729,
-    "face": "top"
+    "face": "top",
+    "checked": true
    },
    {
     "x": 0.3333,
     "y": 0.44851,
-    "face": "lower left"
+    "face": "lower left",
+    "checked": true
    },
    {
-    "x": 0.39703,
-    "y": 0.47091,
-    "face": "underside, left of centre"
+    "x": 0.43764,
+    "y": 0.47031,
+    "face": "underside, left of centre",
+    "checked": true
    },
    {
-    "x": 0.4837,
-    "y": 0.46856,
-    "face": "underside, right of centre"
+    "x": 0.54206,
+    "y": 0.45837,
+    "face": "underside, right of centre",
+    "checked": true
    },
    {
-    "x": 0.58567,
-    "y": 0.44851,
-    "face": "lower right"
+    "x": 0.61721,
+    "y": 0.44351,
+    "face": "lower right",
+    "checked": true
    }
   ],
   "V02_B": [
    {
     "x": 0.80145,
     "y": 0.44329,
-    "face": "front/underside"
+    "face": "front/underside",
+    "checked": true
    }
   ],
   "V03_B": [
    {
-    "x": 0.45336,
-    "y": 0.45796,
-    "face": "left"
+    "x": 0.44163,
+    "y": 0.4556,
+    "face": "left",
+    "checked": true
    },
    {
-    "x": 0.54238,
-    "y": 0.438,
-    "face": "right"
+    "x": 0.52058,
+    "y": 0.46502,
+    "face": "right",
+    "checked": true
    },
    {
     "x": 0.55857,
     "y": 0.52783,
-    "face": "underside"
+    "face": "underside",
+    "checked": true
    }
   ],
   "V04_B": [
    {
-    "x": 0.48234,
-    "y": 0.28591,
-    "face": "front (hexagon)"
+    "x": 0.50028,
+    "y": 0.29494,
+    "face": "upper right",
+    "checked": true
    },
    {
-    "x": 0.40817,
-    "y": 0.31205,
-    "face": "upper left"
+    "x": 0.45938,
+    "y": 0.33278,
+    "face": "front (hexagon)",
+    "checked": true
    },
    {
-    "x": 0.43996,
-    "y": 0.26631,
-    "face": "top"
+    "x": 0.46949,
+    "y": 0.27907,
+    "face": "top",
+    "checked": true
    },
    {
-    "x": 0.50353,
-    "y": 0.33819,
-    "face": "upper right"
+    "x": 0.52007,
+    "y": 0.33013,
+    "face": "bottom right",
+    "checked": false
    }
   ],
   "V05_B": [
    {
-    "x": 0.51213,
-    "y": 0.2363,
-    "face": "top"
+    "x": 0.48977,
+    "y": 0.24549,
+    "face": "top",
+    "checked": true
    },
    {
-    "x": 0.44129,
-    "y": 0.36408,
-    "face": "left"
-   },
-   {
-    "x": 0.50505,
-    "y": 0.35753,
-    "face": "middle front"
+    "x": 0.49831,
+    "y": 0.36849,
+    "face": "middle front",
+    "checked": true
    },
    {
     "x": 0.54047,
     "y": 0.29855,
-    "face": "right"
+    "face": "right",
+    "checked": true
    },
    {
-    "x": 0.50505,
-    "y": 0.45582,
-    "face": "bottom"
+    "x": 0.47635,
+    "y": 0.44635,
+    "face": "bottom",
+    "checked": true
    }
   ],
   "2026-11-27_104222_ab74269e": [
    {
-    "x": 0.45495,
-    "y": 0.72578,
-    "face": "left"
+    "x": 0.44686,
+    "y": 0.72825,
+    "face": "left",
+    "checked": true
    },
    {
-    "x": 0.51745,
-    "y": 0.73438,
-    "face": "right"
+    "x": 0.53731,
+    "y": 0.74677,
+    "face": "right",
+    "checked": true
    },
    {
-    "x": 0.4482,
-    "y": 0.75312,
-    "face": "bottom"
+    "x": 0.45922,
+    "y": 0.76163,
+    "face": "bottom",
+    "checked": true
    }
   ],
   "2026-11-27_110448_f0775720": [
    {
-    "x": 0.69426,
-    "y": 0.64531,
-    "face": "top"
+    "x": 0.59314,
+    "y": 0.65911,
+    "face": "top",
+    "checked": true
    },
    {
-    "x": 0.68356,
-    "y": 0.66875,
-    "face": "bottom"
+    "x": 0.6201,
+    "y": 0.67534,
+    "face": "bottom",
+    "checked": true
    }
   ]
  }

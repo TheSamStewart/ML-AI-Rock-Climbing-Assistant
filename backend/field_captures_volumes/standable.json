@@ -1,0 +1,108 @@
+{
+ "_help": "#38 slice 9b right answers, from the human (check_markers.py). One entry per marker in taps.json, same order. standable: yes = you can stand on it, smear = you can use it with a foot (press or friction) but not stand on it, no = can't use it with a foot.",
+ "min_foot_depth_cm": 7.0,
+ "answers": {
+  "2026-11-27_104222_ab74269e": [
+   {
+    "face": "left",
+    "standable": "yes"
+   },
+   {
+    "face": "right",
+    "standable": "smear"
+   },
+   {
+    "face": "bottom",
+    "standable": "no"
+   }
+  ],
+  "2026-11-27_110448_f0775720": [
+   {
+    "face": "top",
+    "standable": "yes"
+   },
+   {
+    "face": "bottom",
+    "standable": "no"
+   }
+  ],
+  "V01_B": [
+   {
+    "face": "top",
+    "standable": "yes"
+   },
+   {
+    "face": "lower left",
+    "standable": "no"
+   },
+   {
+    "face": "underside, left of centre",
+    "standable": "no"
+   },
+   {
+    "face": "underside, right of centre",
+    "standable": "no"
+   },
+   {
+    "face": "lower right",
+    "standable": "no"
+   }
+  ],
+  "V02_B": [
+   {
+    "face": "front/underside",
+    "standable": "smear"
+   }
+  ],
+  "V03_B": [
+   {
+    "face": "left",
+    "standable": "smear"
+   },
+   {
+    "face": "right",
+    "standable": "smear"
+   },
+   {
+    "face": "underside",
+    "standable": "smear"
+   }
+  ],
+  "V04_B": [
+   {
+    "face": "upper right",
+    "standable": "no"
+   },
+   {
+    "face": "front (hexagon)",
+    "standable": "no"
+   },
+   {
+    "face": "top",
+    "standable": "yes"
+   },
+   {
+    "face": "bottom right",
+    "standable": "no"
+   }
+  ],
+  "V05_B": [
+   {
+    "face": "top",
+    "standable": "smear"
+   },
+   {
+    "face": "middle front",
+    "standable": "smear"
+   },
+   {
+    "face": "right",
+    "standable": "smear"
+   },
+   {
+    "face": "bottom",
+    "standable": "smear"
+   }
+  ]
+ }
+}

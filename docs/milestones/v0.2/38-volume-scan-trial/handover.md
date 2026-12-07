@@ -23,11 +23,47 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged | ⏸ Deferred 2026-12-07 until slice 10 settles which stages stay |
 | 8 | Gym trial 2 | ⏹ Replaced by slice 11 |
 | 9 | Tap test on the PC: one simulated tap per measured face, grown into its outline ((a) scan's 3D points, or (b) MoGe normals), angle from the burst; bands | ⏹ Failed 2026-12-07 (real photos: signs 7/13, bands 3/14; synthetic 29/30). COLMAP test: better poses don't help. **Code and tests removed** (human, 2026-12-07); `taps.json` kept for 9b. See the 2026-12-07 slice 9 entry |
-| 9b | **Next (proposed, parked).** Claude judges standable faces: per volume, which faces you can stand on and roughly how wide, as text; the coaching AI decides if they're usable | ☐ Waiting on the human (key, right answers, marker fixes, foot size) |
-| 10 | Tapping in the app; `/dev/volume-scan` uses the taps | ☐ To do (after 9 passes) |
+| 9b | Claude judges standable faces: per marked face, stand / smear / no, band and width; the coaching AI decides if they're usable | ◐ Run 2026-12-07: passes the letter, fails in substance (Opus finds 3/12 "stand" answers; 86% vs an 82% always-"not stand" baseline). Waiting on the human: next step |
+| 10 | Tapping in the app; `/dev/volume-scan` uses the taps | ⏸ On hold until 9b's result |
 | 11 | Gym visit: scan and tap 15–25 volumes, level readings on each face and the wall beside it | ⏳ Waiting on the human (after 10) |
 
-**Needs from the human (2026-12-07, after slice 9):** for slice 9b, the four items in the 2026-12-07 slice 9 entry's "Needs from the human" (API key, right answers per face, two marker fixes, minimum foot size). Also: pause face angles and move to #41, or run 9b first.
+**Needs from the human (2026-12-07, after 9b):** (1) are downward faces you'd press a foot against "smear" or "no"? (your two rounds differed); (2) the next step: stop face judging and move to #41, or something else. See the 9b entry.
+
+**Saved summary (agent, 2026-12-07) of `face-model-and-angles-plan.md`** (proposed, not agreed; the decisions at the end are open):
+
+> The plan is written: [face-model-and-angles-plan.md](face-model-and-angles-plan.md). Two research agents checked the model and angle options for it, with sources listed in the file. I haven't changed the spec or handover; they wait for your go.
+>
+> **Your questions:**
+> - **Retrain the current model, or build a new one? Retrain the current one, adding a third class, FACE.**
+>   - None of the other models we looked at was better on training time, accuracy or speed. The sharper-mask models run seconds per image on the server, and one of the face-specific models can't be used commercially.
+>   - One training setting has to change. By default, YOLO would let the faces swallow their volume's outline when training, and it already cuts every hold out of its volume this way. Turning that off fixes both.
+> - **Outline around holds or not? Through them.** Draw each face as if the holds weren't there, by clicking its true corners.
+>   - Faces are flat shapes, so the hidden part follows from the visible edges.
+>   - The angle maths needs the corners.
+>   - It's quicker to label: 3–6 clicks per face.
+>   - Where a corner is hidden under a hold, you tag it and it counts for less.
+>
+> **How the angle would work:** most volume faces meet the wall along their bottom edge, which works like a hinge. The bolt grid already fixes where that edge is, so only one unknown is left: how far the face swings out. The burst photos pin that down.
+>
+> The research simulation puts the error at about 2–4° when you're within 2 m, step at least 20 cm and the face is at least 20 cm. Small faces, a short step or standing far back go over 10°. So the scan instruction becomes "within 2 m, step 20–40 cm sideways". A development build adds nothing here: we already have the camera positions, and phone AR only detects flat horizontal and vertical surfaces. Expo Go is fine.
+>
+> **The four parts, run in parallel:**
+> - **A.** You label faces in Roboflow during the #37 correction pass you already have to do. That's about 3 extra hours, done in rounds so the model drafts most of it.
+> - **B.** I build the angle code: first on synthetic walls, then on your trial scans.
+> - **C.** You collect 15–25 test volumes with level readings, kept out of the training data.
+> - **D.** We test the whole thing at the gym in Expo Go.
+>
+> **One check before most of the labelling:** you hand-mark face corners in a few burst photos of the two measured trial scans (15–30 minutes). If even perfect outlines don't give good angles there, we stop before you spend hours labelling. This also measures the one big unknown: how much the camera rotation is off between burst photos. If it's off by about 1° at random, the method fails beyond 1 m.
+>
+> **Speed:** running the model on every burst photo adds an estimated 3–8 s per scan. That's unmeasured; I'll measure it and flag it if it's large.
+>
+> **Decisions I need from you** (also at the end of the plan):
+> 1. Go on the plan, with the hand-marked check as the gate before the bulk of the labelling?
+> 2. Faces outlined through holds?
+> 3. Face labels as part of #37, or a new issue?
+> 4. Are you OK with the extra ~3 h of labelling, starting with about 100 images?
+> 5. Can the scan instruction change to "within 2 m, step 20–40 cm sideways"?
+> 6. Downward faces you'd press a foot against: smear or no?
 
 **Earlier (2026-12-07, before slice 9):** nothing before slice 9; then judge its sheets. The 2026-12-06 questions are answered by the redesign (bands; tapping; go). Later: the slice 11 gym visit (bolt spacing 25 cm), and, if slice 9 picks option (b), whether MoGe becomes a backend dependency.
 
@@ -100,6 +136,41 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-07 · Slice 9b (in progress): Claude judges standable faces
+
+**Status:** Run once. Opus passes the pass mark as written, but only just above a model that always says "not stand", so it fails in substance. Uncommitted; not reviewed; no `/handover` yet.
+
+**What changed**
+- `backend/experiments/volume_faces/check_markers.py` (new): the human places or fixes each face's marker and answers stand / smear / no. `x` removes a marker; naming volumes shows only those.
+- `backend/field_captures_volumes/standable.json` (new): the human's answers, 22 faces, and `min_foot_depth_cm` 7. V04 "bottom right" was skipped; the agent set it to "no" from the human's description (mostly unusable).
+- `backend/field_captures_volumes/taps.json`: markers moved or confirmed by the human (`checked`). V05 "left" removed (it overlapped "middle front"). V04 relabelled by the human: upper right, front (hexagon), top, bottom right (not measured); upper left dropped.
+- `backend/experiments/volume_faces/standable_test.py` (new): the test. Marked crops go to Opus 5.5 and Sonnet 5.5, three runs each, effort high, structured output. Server-side fallback is off, so each answer comes from the named model.
+- `backend/experiments/volume_faces/standable_results_2026-12-07.json`: the raw answers.
+- `spec.md`: slice 9b row and the "Slice 9b" decision; slice 10 on hold.
+
+**Results** (22 faces × 3 runs; 20 faces have level readings, 16 of them ≥ 10° from vertical)
+
+| | Opus 5.5 | Sonnet 5.5 |
+|---|---|---|
+| Stand vs not (pass ≥ 85%) | 86% (57/66) | 79% (52/66) |
+| Always "not stand" baseline | 82% (18/22) | 82% |
+| Finds the human's "stand" faces | 3/12 answers | 1/12 |
+| "Stand" on a downward face (pass 0) | 0 | 0 |
+| "Stand" on any non-stand face | 0/54 | 3/54 |
+| Stand / smear / no | 45% | 45% |
+| Band, majority of 3 | 13/20 | 9/20 |
+| Sign, majority of 3 | 12/16 | 9/16 |
+| All 3 runs agree | 20/22 | 20/22 |
+| Cost | about $0.59 | about $0.16 |
+
+- **Too cautious:** both models call most standable faces "smear". Opus found only 104222's left face, every time.
+- **Smear vs no is unscorable for now:** the prompt counts pressing against a downward face as smear (the human's first answer). In the redo the human called those faces "no". 8 of Opus's 12 disagreements are a downward face (7) or V04 bottom right that the model called smear.
+- **Bands and signs beat the burst scan, but not by enough:** Opus signs 12/16 (75%) vs slice 9's 7/13; bands 13/20 vs 3/14. The targets are sign ≥ 90% and band ≥ 70%.
+- **Marker placement:** V04's "front (hexagon)" marker sits on the pink hold that covers most of that face. The models said so.
+- **In-sample caution:** any prompt change tuned on these 22 faces would be judged on the same faces.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-07 · Slice 9 (in progress): tap test fails on real photos; COLMAP test; standable-faces plan
 
