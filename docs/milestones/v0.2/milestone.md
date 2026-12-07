@@ -27,11 +27,11 @@ By the end of this milestone, the coaching AI gets richer climbing data and the 
 | [#35](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/35) | Backend folder layout | `refactor/35-backend-folders` | | ✅ Done (docs in `completed/35-backend-folders/`) |
 | [#36](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/36) | Wall measurement close-out (old slice 16) | `feat/36-wall-measurement-closeout` | | ⏳ Waiting on you |
 | [#37](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/37) | Volume retrain | `feat/37-volume-retrain` | | ⏳ Waiting on you |
-| [#38](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/38) | Volume scan gym trial | `feat/38-volume-scan-trial` | | ▶ In progress (trial 1 no-go 2026-11-27; improving the scan) |
+| [#38](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/38) | Volume scan gym trial | `feat/38-volume-scan-trial` | | ▶ In progress (redesigned 2026-12-07: the climber taps each face; next is slice 9, the tap test) |
 | [#39](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/39) | Wall measurement docs write-up (old slice 17) | `docs/39-wall-measurement-docs` | #36 | ☐ To do |
 | [#40](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/40) | Fable review (old slice 18) | `chore/40-fable-review` | #39 | ☐ To do |
 | **Phase 1: measure first** |||||
-| [#41](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/41) | Coaching-quality eval | `feat/41-coaching-eval` | | ☐ To do |
+| [#41](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/41) | Coaching eval and the wall described as text | `feat/41-coaching-eval` | | ☐ To do (widened 2026-12-07) |
 | [#42](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/42) | Feedback button per step | `feat/42-step-feedback` | | ☐ To do |
 | **Phase 2: hold data** |||||
 | [#43](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/43) | Hold classification | `feat/43-hold-type` | #41 | ☐ To do · 🚩 **orientation decides the label**: read "Orientation decides the label" in Parked plans first |
@@ -41,7 +41,7 @@ By the end of this milestone, the coaching AI gets richer climbing data and the 
 | [#47](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/47) | Foothold identification | `feat/47-footholds` | #43 | ☐ To do |
 | [#48](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/48) | Reachability check | `feat/48-reachability-check` | | ☐ To do |
 | **Phase 3: volumes** |||||
-| [#49](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/49) | Holds on volumes (old slices 14, 15 part 1) | `feat/49-holds-on-volumes` | #37, #41 | ⏸ Blocked |
+| [#49](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/49) | Holds on volumes (old slices 14, 15 part 1) | `feat/49-holds-on-volumes` | #37, #41 | ⏸ Blocked · the basic part (which holds are on a volume, its size and position) moved into #41 on 2026-12-07; #49 keeps which face each hold is on and the volume's depth |
 | [#50](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/50) | Volume face angles | `feat/50-volume-face-angles` | #38 | ⏸ Blocked |
 | **Phase 4: derived data and output** |||||
 | [#51](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/51) | Problem type | `feat/51-problem-type` | #43, #49 | ☐ To do |
@@ -67,15 +67,16 @@ flowchart LR
 **Why this order:**
 - **The eval (#41) comes before any prompt enrichment.** Each enrichment's done-when includes "the eval score doesn't drop", so the eval has to exist first.
 - **Hold type (#43) builds the classifier.** #44–#47 probably extend the same call instead of adding new ones.
-- **#37 needs your data, and #38 your gym trials,** so they run alongside the other code work. #38 also has code slices of its own (4–7d) between trials.
+- **#37 needs your data, and #38 your gym trials,** so they run alongside the other code work.
+- **Volumes (agreed 2026-12-07):** #38 slice 9 (tap test) → #38 slice 10 (tapping in the app) → #41 (eval and the wall as text; you gather its captures during #38) → #38 slice 11 (gym visit) → #50 (face bands and holds per face into the coaching text). See "Volumes redesign" in Parked plans.
 - **The Fable review (#40) includes the coaching prompt.** If you'd rather its prompt changes were scored, move it after #41.
 - #42 (feedback) and #53 (visual) don't depend on anything, so start them whenever suits.
 
 ## Needs from you
 1. **#36:** check the bolt-pattern Settings screen on a phone, and take slab photos. Record the wall angle, a few tape distances and the phone tilt for each.
 2. **#37:** correct both label sets in Roboflow (steps 3 and 6), then train on Colab (step 9).
-3. **#38:** gym trial 2 once the scan is improved (trial 1, 2026-11-27, was a no-go). The go thresholds were agreed 2026-12-04: the sign is right on ≥ 90% of faces and the median error is ≤ 10°.
-4. **#41 (when it starts):** about 10 field captures with beta you wrote or approved, and sign-off on the rubric.
+3. **#38:** judge slice 9's sheets; then the slice 11 gym visit (scan and tap 15–25 volumes, level readings on each face and the wall beside it). Go thresholds: sign right on ≥ 90% of faces, median error ≤ 10° (2026-12-04), band right on ≥ 70% (2026-12-07).
+4. **#41:** about 10 field captures with beta you wrote or approved (prefer some with volumes), gathered while #38 runs, and sign-off on the rubric.
 5. **#43 (when it starts):** 🚩 hold definitions that include orientation (an edge facing down is an undercling, facing sideways a sidepull), written before you label the eval set. See "Orientation decides the label" under Parked plans.
 
 ## Decisions (across issues)
@@ -83,8 +84,21 @@ flowchart LR
 - 2026-11-26: `architecture.md`, `testing.md`, `decisions.md` and `measurements.md` are held until the current **issue** is complete (was: feature), then updated in its last slice.
 - 2026-11-28 (#38 → #36): **two wall-angle readouts until #36.** `/dev/volume-scan` uses its own no-EXIF focal fallback (26 mm on a 4:3 sensor's long side: 2884 px on the app's photos); `/detect` still uses `angle.focal_px` (2542 px), up to about 2° apart on the same photo. #38 can't change `/detect`; #36 moves `/detect` to the same fallback, checked with `eval_angle` before and after.
 - 2026-11-28 (#38): **cm thresholds in `volume_scan` are an accepted exception** to "the backend works in bolt spacings": volume sizes are physical and don't scale with a gym's bolt spacing. Goes into `decisions.md` when #38 is done.
+- 2026-12-07 (#38, #41, #49, #50): **the wall reaches the coaching AI as text** (human): measurements and relationships in words, in cm, in climbing terms, with how sure each value is; not raw normalised coordinates, and not a photo for the AI to judge shapes from. Unmeasured things are left out or marked unknown. #41 builds it and scores it against the current prompt.
+- 2026-12-07 (#38): **volumes redesigned** (human): see "Volumes redesign" below.
 
 ## Parked plans (read before starting the matching issue)
+
+### Volumes redesign (#38, #41, #49, #50): agreed 2026-12-07
+
+**What the coaching AI gets, in priority order (human):**
+1. Each face and its band: steep slab (< −45°), slab (−45..−15°), vertical (−15..+15°), overhang (+15..+45°), roof (> +45°). Enough to know stand vs smear vs underside; exact degrees aren't needed.
+2. The holds on the volume, which face each is on and where, and which way each pulls.
+3. The volume's size and position on the wall.
+
+**How:** the climber taps once per face after the burst scan; each tap grows into the face's outline, and the scan measures its angle. No Claude API call for faces (human: keep API use to what's necessary). Automatic face finding stopped after three weeks; research found no method that does it reliably from a phone (sources in #38's handover, 2026-12-07). Native AR (ARKit dev build) is deferred: it fixes camera poses, which aren't the blocker.
+
+**Who does what:** #38 slices 9–11 (tap test, tapping in the app, gym visit); #41 the text format with what's already measured (volume size, position, holds on it); #49 which face each hold is on (its centre inside the face's outline) and the volume's depth; #50 face bands into the text. Hold pull direction: decided at #44, preferably inside the existing coaching call or by a tap rather than an extra Claude call.
 
 ### Hold type (#43, and probably #44–#47): discussed 2026-11-24
 

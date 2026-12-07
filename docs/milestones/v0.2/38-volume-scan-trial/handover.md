@@ -18,12 +18,15 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7c-1 | Line-up follow-ups (7c items 8–11, from the 7d review) | ✅ Done 2026-11-30 (re-line without untrusted lenders; worst-first guard with offer-back; outward side from winding; Tester gaps; replay unchanged) |
 | 7c-1b | Line-up leftovers: transitive re-line, the second 7c-1 reviewer's (a)–(f), anything new from the 7c-1 review (human, 2026-12-01) | ✅ Done 2026-12-01 (all items fixed with tests; no fit keeps gross drops out (option A); replay unchanged) |
 | 7c-2 | Face outlines, approach A (7c items 6, 7; items 1–3 moved to 7c-2b after approach A's outlines were judged not good enough, human 2026-12-01) | ✅ Done 2026-12-04 (item 6: sweep counts a height only where half the frames that see the pixel see it; item 7: flat region gives no faces; the wedge/arc test passes; replay AC 6 6/7, AC 7 4/4, median 12.6°, max 27.3°) |
-| 7c-2b | **Now.** Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges (7c items 1–3, moved from 7c-2; human, 2026-12-01). No climber tapping (human, 2026-12-01) | ◐ In progress: pretrained-model trials done 2026-12-05; human judged the MoGe-2 sheets 2026-12-06 (about 2/12 right, 3 nearly). **Parked: accuracy target (degrees vs categories) and go/stop**, see the 2026-12-06 Slice log entry |
-| 7c-3 | Harder faces (7c items 4, 5: faces off the wall, faces under holds) | ☐ To do |
-| 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged (human, 2026-12-01). The last code slice, after 7c-3 (human, 2026-12-04) | ☐ To do |
-| 8 | Gym trial 2 (also measure the 5 unmeasured trial-1 volumes) | ⏳ Waiting on the human |
+| 7c-2b | Ridge outlines: ridges in the photo, lifted to 3D; faces between base edges and ridges | ⏹ Stopped 2026-12-07 (redesign: taps). Trials: MoGe-2 sheets about 2/12 right, 3 nearly |
+| 7c-3 | Harder faces (faces off the wall, faces under holds) | ⏹ Dropped 2026-12-07 (taps cover them) |
+| 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged | ⏸ Deferred 2026-12-07 until slice 10 settles which stages stay |
+| 8 | Gym trial 2 | ⏹ Replaced by slice 11 |
+| 9 | **Now.** Tap test on the PC: one simulated tap per measured face, grown into its outline ((a) scan's 3D points, or (b) MoGe normals), angle from the burst; bands | ☐ To do |
+| 10 | Tapping in the app; `/dev/volume-scan` uses the taps | ☐ To do (after 9 passes) |
+| 11 | Gym visit: scan and tap 15–25 volumes, level readings on each face and the wall beside it | ⏳ Waiting on the human (after 10) |
 
-**Needs from the human (ask at the start of the next #38 session):** the 3 parked questions in the 2026-12-06 Slice log entry. First, does coaching need exact face angles or a category per face? Then go/stop on face finding, and whether to reconsider climber tapping. The 2026-12-05 sheet review is done (2026-12-06), and its V02 question is answered (plywood volume). Also review 7c-1b and 7c-2 (committed), and the gym visit to measure more volumes when possible. Then gym trial 2 (bolt spacing 25 cm). The go thresholds were agreed 2026-12-04 (spec AC 7).
+**Needs from the human (2026-12-07):** nothing before slice 9; then judge its sheets. The 2026-12-06 questions are answered by the redesign (bands; tapping; go). Later: the slice 11 gym visit (bolt spacing 25 cm), and, if slice 9 picks option (b), whether MoGe becomes a backend dependency.
 
 The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7c-2 is judged, when to re-tune) were answered 2026-12-01; see the spec's Decisions, "Answers to the 7c-1 open questions".
 
@@ -50,6 +53,8 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
   - an analytic Jacobian for the joint fit
   - time the rest stage by stage
 - **Estimate:** 20 s → ~8–10 s for the wedge, depending on the server's cores.
+
+**Final clean-up at the end of #38** (human, 2026-12-07): before closing the issue, remove everything the finished feature no longer uses. Likely candidates: the automatic face finder in `volume_scan.py` once taps replace it (base-edge faces, dense-fit faces, the flat-region check if unused), `backend/experiments/volume_faces/` if slice 9 picks option (a), stale constants, tests and spec contract entries for removed code, and the field-capture zip. Run the full suite and the replay after.
 
 **At the end of #38** (human, 2026-12-01): fetch origin and resolve any conflicts with `main` before the PR. The agent fetches and reports the conflicts; merging needs the human's go-ahead (`docs/Agents.MD`: source control is the human's).
 
@@ -87,6 +92,33 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-07 · Redesign: tap each face (no slice; plan and clean-up)
+
+**Status:** Plan changed; clean-up done. Uncommitted.
+
+**Why** (human, 2026-12-07): the feature was taking too long. The human's priorities for what the coaching AI gets: 1. each face and roughly its angle (stand vs smear vs underside); 2. the holds on the volume, which face, and which way they pull; 3. the volume's size and position.
+
+**Decisions** (human, 2026-12-07; recorded in spec: yes, "Redesign: tap each face")
+- One tap per face; faces in bands, not degrees; no Claude API call for faces.
+- 7c-2b stopped, 7c-3 dropped, 7e deferred, slice 8 replaced. New slices: 9 tap test on the PC, 10 tapping in the app, 11 gym visit.
+- The wall reaches the coaching AI as text (milestone decision). GitHub #41 was widened to build that format (edited on GitHub 2026-12-07); the basic volume facts (size, position, which holds are on it) move from #49 into #41.
+- Native AR (ARKit dev build) considered and deferred; reasons in the spec decision.
+
+**Research** (research agent, 2026-12-07):
+- Multi-view 3D models replace poses only: VGGT https://arxiv.org/abs/2503.11651 (commercial checkpoint https://huggingface.co/facebook/VGGT-1B-Commercial), MASt3R non-commercial https://github.com/naver/mast3r, MapAnything https://arxiv.org/abs/2509.13414.
+- Single-image planes and normals are trained on rooms; no evidence any avoids squashing steep faces: PlaneRecTR https://arxiv.org/abs/2307.13756, GeoBench https://arxiv.org/abs/2406.12671.
+- ARKit without LiDAR has no scene mesh: https://developer.apple.com/documentation/arkit/visualizing-and-interacting-with-a-reconstructed-scene.
+- Image models on orientation: DORI best 54% https://arxiv.org/abs/2505.21649; SpatiaLab ~40% vs humans ~65% https://arxiv.org/abs/2602.03916.
+- Hold orientation: no automatic method published; Beta-Zero hand-encoded pull directions https://evmojo37.substack.com/p/beta-zero-alpha-can-ai-set-climbs.
+
+**What changed**
+- `spec.md`: Goal (redesign paragraph), Slices (7c-2b, 7c-3, 7e, 8 closed; 9–11 added), the fallbacks line, the new Decision.
+- `../milestone.md`: #38, #41, #49 rows, order, needs, decisions.
+- Removed from `backend/experiments/volume_faces/`: `sam_faces.py`, `sheets/sam_sheet_1..2.jpg`, `sheets/moge_vitl_*` (4 files). Its README updated. ViT-S sheets and scripts kept for slice 9 option (b).
+- Not removed: `volume_scan.py`'s automatic faces and the app's scan button, which keep the feature working until slice 10.
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-06 · Slice 7c-2b (in progress): human review of the MoGe-2 sheets; questions parked
 
