@@ -32,6 +32,7 @@ from PIL import Image
 
 from wall_analysis import angle
 from wall_analysis import bolts
+from wall_analysis import face_planes
 from wall_analysis import scale
 from wall_analysis import volume
 
@@ -1020,12 +1021,55 @@ def _fit_plane(P, rng):
     return c, np.linalg.svd(Q - c, full_matrices=False)[2][2]
 
 
+#Angle bands (spec decision "Redesign: tap each face", 2026-12-07): degrees from vertical, + overhang / - slab.
+BANDS = ((-45.0, "steep slab"), (-15.0, "slab"), (15.0, "vertical"), (45.0, "overhang"), (float("inf"), "roof"))
+
+
+def _outline_faces(face_outlines, size, Kp, R, t, posed, source, frames, g, wall_n, scale_ok):
+    """Faces from outlines (slice 14) in place of the sweep. face_outlines[image][face] is a list of
+    [x, y, guessed] corners normalised on the upright image; image is "photo" or "frame_NN", NN the
+    frame's index in the burst as sent. Faces not outlined in the photo are left out. Returns the faces
+    (angle, band, confidence, outline on the photo), the depth (the largest corner height, in cm) and the
+    cameras used (wall frame, cm)."""
+    cams = [{"K": Kp, "R": R, "t": t}] + [{"K": p["K"], "R": p["R"], "t": p["t"]} for p in posed]
+    sizes = [size] + [frames[p["k"]].size for p in posed]
+    keys = ["photo"] + [f"frame_{source[p['k']]:02d}" for p in posed]
+
+    def entry(key, name, sz):
+        pts = face_outlines.get(key, {}).get(name)
+        if not pts:
+            return None
+        a = np.asarray(pts, float)
+        return {"corners": a[:, :2] * sz, "guessed": a[:, 2].astype(bool)}
+
+    names = [n for n, pts in face_outlines.get("photo", {}).items() if pts]
+    solved = face_planes.solve_faces(cams, {n: [entry(k, n, s) for k, s in zip(keys, sizes)] for n in names})
+    faces, heights = [], []
+    for name, r in solved.items():
+        face = {"name": name, "outline": [{"x": x, "y": y} for x, y, _ in face_outlines["photo"][name]],
+                "steepness_deg": None, "facing": None, "facing_deg": None, "band": None, "method": r["method"],
+                "views": r["views"], "uncertainty_deg": r["uncertainty_deg"], "residual_px": r["residual_px"],
+                "low_confidence": r["low_confidence"], "reason": r["reason"]}
+        if r["normal"] is not None:
+            d = volume.describe_face(R @ r["normal"], wall_n, g)
+            band = next(b for top, b in BANDS if d["steepness_deg"] < top)
+            face.update(steepness_deg=d["steepness_deg"], facing=d["facing"], facing_deg=d["facing_deg"], band=band)
+            heights.extend(np.abs(r["corners_cm"][:, 2]))
+        faces.append(face)
+    depth = round(float(max(heights)), 1) if heights and scale_ok else None
+    #The poses, for the slice 13 check (rotation error between burst photos); plain lists for JSON.
+    cameras = [{"image": k, **{m: np.asarray(c[m]).tolist() for m in ("K", "R", "t")}} for k, c in zip(keys, cams)]
+    return faces, depth, cameras
+
+
 def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, detections: list[dict],
-                gravity_reading=None, focal_35mm: float | None = None, bolt_spacing_cm: float = 25.0) -> dict:
+                gravity_reading=None, focal_35mm: float | None = None, bolt_spacing_cm: float = 25.0,
+                face_outlines: dict | None = None) -> dict:
     """Face angles of one volume from an upright photo and an upright burst.
 
     `volume_polygon` is the volume's outline, normalised on the photo;
     `detections` are /detect's (to keep bolt and wall features off holds).
+    `face_outlines` (slice 14), when given, replaces the automatic faces: see _outline_faces.
     Raises ScanError when the scan can't run.
     """
     started = time.perf_counter()
@@ -1200,7 +1244,7 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                 else:
                     small = cv2.resize(grays[k], None, fx=SWEEP_SCALE, fy=SWEEP_SCALE,
                                        interpolation=cv2.INTER_AREA).astype(np.float32)
-                    posed.append({**fp, "K": Kf, "small": small})
+                    posed.append({**fp, "K": Kf, "small": small, "k": k})
                     info["used"] = True
         info.setdefault("used", False)
         diagnostics.append(info)
@@ -1218,6 +1262,34 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                         "Keep the volume and the wall around it in frame while you move the phone.",
                         diagnostics)
 
+    #Gravity and the wall, in the photo's camera; the cameras are on the wall frame's `side` of z = 0.
+    side = float(np.sign((-R.T @ t)[2]))
+    solved = angle.gravity_from_sensor(gravity_reading) if gravity_reading is not None else None
+    g = solved[0] if solved is not None else angle.gravity_from_pitch(angle.DEFAULT_PITCH_DEG)
+    wall_n = R @ np.array([0.0, 0.0, side])
+    wall_angle = volume.describe_face(wall_n, wall_n, g)["steepness_deg"]
+    #An uneven grid fit (axes not equal) leaves the wall's DIRECTION right but
+    #its distance wrong, so the angles stand and the depth (in cm) does not.
+    scale_ok = abs(pose["axis_ratio"] - 1.0) <= volume.MAX_AXIS_RATIO_DEVIATION
+    common = {
+        "wall_angle_deg": wall_angle,
+        "frames_used": len(posed),
+        "frames_sent": len(frames),
+        "wall_features": int(len(ctx["xy_w"])),
+        "focal_px": round(float(Kp[0, 0])),
+        "focal_check_px": focal_check,
+        "photo_axis_ratio": round(pose["axis_ratio"], 3),
+        "wall_plane_moved_deg": plane_moved,
+        #None with no joint fit: the burst photos never checked the wall, so
+        #it's unconfirmed, not agreed (human, 2026-11-30).
+        "wall_plane_disagrees": None if plane_moved is None else plane_moved > WALL_PLANE_DISAGREE_DEG,
+        "frame_diagnostics": diagnostics,
+    }
+    if face_outlines is not None:
+        faces, depth, cameras = _outline_faces(face_outlines, size, Kp, R, t, posed, source, frames, g, wall_n, scale_ok)
+        return {"faces": faces, "depth_cm": depth, "points": 0, "cameras": cameras, **common,
+                "seconds": round(time.perf_counter() - started, 1)}
+
     #Sweep on a crop around the volume.
     m_s = cv2.resize(mask.astype(np.uint8), None, fx=SWEEP_SCALE, fy=SWEEP_SCALE,
                      interpolation=cv2.INTER_NEAREST).astype(bool)
@@ -1226,7 +1298,7 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
     x0, x1 = max(0, sx.min() - CROP_MARGIN), min(m_s.shape[1], sx.max() + CROP_MARGIN + 1)
     small_p = cv2.resize(gray, None, fx=SWEEP_SCALE, fy=SWEEP_SCALE, interpolation=cv2.INTER_AREA).astype(np.float32)
     A = small_p[y0:y1, x0:x1].copy()
-    hs, ncc, sA, side = _sweep(A, x0, y0, Kp, R, t, posed)
+    hs, ncc, sA, _ = _sweep(A, x0, y0, Kp, R, t, posed)
     best = ncc.max(0)
     hbest = hs[ncc.argmax(0)]
     far = np.abs(hs[:, None, None] - hbest[None]) >= UNIQUE_SEP_CM
@@ -1239,12 +1311,6 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
     Ca = -R.T @ t
     rays = (R.T @ (np.column_stack([gx + x0, gy + y0, np.ones(len(gx))]) @ Ka_inv.T).T).T
     X = Ca + ((side * hh - Ca[2]) / rays[:, 2])[:, None] * rays
-
-    #Gravity and the wall, in the photo's camera.
-    solved = angle.gravity_from_sensor(gravity_reading) if gravity_reading is not None else None
-    g = solved[0] if solved is not None else angle.gravity_from_pitch(angle.DEFAULT_PITCH_DEG)
-    wall_n = R @ np.array([0.0, 0.0, side])
-    wall_angle = volume.describe_face(wall_n, wall_n, g)["steepness_deg"]
 
     faces, normals = [], []
     Kp_inv = np.linalg.inv(Kp)
@@ -1319,27 +1385,8 @@ def scan_volume(photo: Image.Image, frames: list[Image.Image], volume_polygon, d
                           "outline": outline, "n_points": int(len(patch)), "method": "surface",
                           "_h95": float(np.percentile(hh[patch], 95))})
     big = [f for f in faces if f["n_points"] >= DEPTH_FACE_FRAC * max(1, len(hh))]
-    #An uneven grid fit (axes not equal) leaves the wall's DIRECTION right but
-    #its distance wrong, so the angles stand and the depth (in cm) does not.
-    scale_ok = abs(pose["axis_ratio"] - 1.0) <= volume.MAX_AXIS_RATIO_DEVIATION
     depth = round(max(f["_h95"] for f in big), 1) if big and scale_ok else None
     for f in faces:
         f.pop("_h95")
-    return {
-        "faces": faces,
-        "depth_cm": depth,
-        "wall_angle_deg": wall_angle,
-        "frames_used": len(posed),
-        "frames_sent": len(frames),
-        "points": int(len(hh)),
-        "wall_features": int(len(ctx["xy_w"])),
-        "focal_px": round(float(Kp[0, 0])),
-        "focal_check_px": focal_check,
-        "photo_axis_ratio": round(pose["axis_ratio"], 3),
-        "wall_plane_moved_deg": plane_moved,
-        #None with no joint fit: the burst photos never checked the wall, so
-        #it's unconfirmed, not agreed (human, 2026-11-30).
-        "wall_plane_disagrees": None if plane_moved is None else plane_moved > WALL_PLANE_DISAGREE_DEG,
-        "frame_diagnostics": diagnostics,
-        "seconds": round(time.perf_counter() - started, 1),
-    }
+    return {"faces": faces, "depth_cm": depth, "points": int(len(hh)), **common,
+            "seconds": round(time.perf_counter() - started, 1)}

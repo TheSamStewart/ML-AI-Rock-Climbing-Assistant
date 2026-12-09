@@ -23,9 +23,33 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 7e | Speed: parallel line-up and features, analytic Jacobian, per-stage timing; results unchanged | ⏸ Deferred 2026-12-07 until slice 10 settles which stages stay |
 | 8 | Gym trial 2 | ⏹ Replaced by slice 11 |
 | 9 | Tap test on the PC: one simulated tap per measured face, grown into its outline ((a) scan's 3D points, or (b) MoGe normals), angle from the burst; bands | ⏹ Failed 2026-12-07 (real photos: signs 7/13, bands 3/14; synthetic 29/30). COLMAP test: better poses don't help. **Code and tests removed** (human, 2026-12-07); `taps.json` kept for 9b. See the 2026-12-07 slice 9 entry |
-| 9b | Claude judges standable faces: per marked face, stand / smear / no, band and width; the coaching AI decides if they're usable | ◐ Run 2026-12-07: passes the letter, fails in substance (Opus finds 3/12 "stand" answers; 86% vs an 82% always-"not stand" baseline). Waiting on the human: next step |
-| 10 | Tapping in the app; `/dev/volume-scan` uses the taps | ⏸ On hold until 9b's result |
-| 11 | Gym visit: scan and tap 15–25 volumes, level readings on each face and the wall beside it | ⏳ Waiting on the human (after 10) |
+| 9b | Claude judges standable faces: per marked face, stand / smear / no, band and width; the coaching AI decides if they're usable | ⏹ Failed in substance 2026-12-07, closed 2026-12-08 (Opus 86% vs an 82% always-"not stand" baseline; 3/12 "stand" found). Not reviewed (dev-only script) |
+| 10 | Tapping in the app | ⏹ Replaced 2026-12-08 by the face-model plan (slices 12–16) |
+| 11 | Gym visit: 15–25 test volumes, never trained on; photo + burst standing close, small sideways steps; level readings on each face and the wall beside it | ⏳ The human, any time (today's scan button works) |
+| 12 | Face angles from outlines, synthetic: `wall_analysis/face_planes.py` (hinge / free plane, confidence) | ✅ Done 2026-12-08 (AC 10: median 0.70°, max 6.05°; 1° rotation error per burst photo breaks it, slice 13 measures the real error). All 13 review concerns fixed the same day (human's OK) |
+| 13 | The gate: hand-marked corners on 104222 and 110448 (`experiments/volume_faces/mark_corners.py`), solved with the scan's poses (`experiments/volume_faces/check_gate.py`) | ✗ Failed on paper 2026-12-09 (signs 3/4, median 2.5°): 110448 right (2.5°, 1.8°), 104222 wrong (comes out flat). Option A (pose refinement) doesn't fix it. Human: controlled gym test (13b) before deciding |
+| 13b | Controlled gym test: 2–3 volumes, straight sideways steps, level readings on faces and wall | ⏳ The human, at the gym; then the agent points the tools at the new scans |
+| 14 | Outlines into `scan_volume` | ◐ Core built early 2026-12-08 for slice 13 (`scan_volume(..., face_outlines)`); the endpoint and app wiring after 13 passes |
+| 15 | With #37's face model | ☐ After #37's FACE model |
+| 16 | App and the whole thing at the gym (Expo Go) | ☐ Last |
+
+**Needs from the human (2026-12-09):**
+1. **The controlled gym test (13b; blocks everything else on faces).** 2–3 volumes, ideally one with a slab face and one with an overhanging face, and 104222's pyramid if it's still up. Bolt spacing 25 cm. Per volume:
+   - the normal photo;
+   - the burst, stepping straight sideways 20–40 cm between photos, at the same height, without turning the phone, the volume in view;
+   - a level reading on every flat part (each gets its own reading and name) and on the wall beside the volume;
+   - a sketch or photo note of which reading belongs to which face.
+   Then send the readings; the agent sets up the marking, and the human marks corners.
+2. **Hold #37's FACE labelling** until 13b passes.
+3. **Smear or no** for the 6 downward faces in `backend/experiments/volume_faces/sheets/smear_faces.jpg` (non-blocking).
+4. **`/checkpoint`:** uncommitted work spans slices 12 and 13.
+
+<details><summary>Superseded 2026-12-09: the 2026-12-08 needs</summary>
+
+1. Slice 13 marks (done 2026-12-09). 2. #37 labelling with FACE, round 1 (now held until 13b). 3. Slice 11 test volumes. 4. Smear or no. 5. `/checkpoint` for slice 12.
+</details>
+
+<details><summary>Superseded 2026-12-08: the 2026-12-07 needs and the saved plan summary</summary>
 
 **Needs from the human (2026-12-07, after 9b):** (1) are downward faces you'd press a foot against "smear" or "no"? (your two rounds differed); (2) the next step: stop face judging and move to #41, or something else. See the 9b entry.
 
@@ -64,6 +88,8 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 > 4. Are you OK with the extra ~3 h of labelling, starting with about 100 images?
 > 5. Can the scan instruction change to "within 2 m, step 20–40 cm sideways"?
 > 6. Downward faces you'd press a foot against: smear or no?
+
+</details>
 
 **Earlier (2026-12-07, before slice 9):** nothing before slice 9; then judge its sheets. The 2026-12-06 questions are answered by the redesign (bands; tapping; go). Later: the slice 11 gym visit (bolt spacing 25 cm), and, if slice 9 picks option (b), whether MoGe becomes a backend dependency.
 
@@ -136,6 +162,227 @@ The 2026-11-30 open questions (transitive taint, the reviewer's (a)–(f), how 7
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-09 · Slice 13: The gate on hand-marked corners
+
+**Status:** Failed on paper: signs 3/4 (need all), median 2.5° (need ≤ 10°).
+- **110448** (wall measured +30°, scan +28.6°): both faces right.
+- **104222** (no wall reading; arc-and-lower camera path): the faces come out flat against the wall.
+- **Human, 2026-12-09:** a controlled gym test (13b) decides before any FACE labelling.
+
+**What changed**
+- `backend/field_captures_volumes/face_corners.json` (new, the human's marks: 104222 photo + frames 3–5; 110448 photo + frames 2, 4, 6, 8):
+  - 110448's marked "bottom" was 3 faces (human). A script split it along B1–B5 and B2–B4.
+  - `bottom` is now the middle face, where the +53° reading was taken; `bottom_left` and `bottom_right` have no reading.
+  - The split is recorded in `_note_110448`.
+- `backend/field_captures_volumes/scan_trial_2026-11-27/truth.json`: 110448's `bottom` polygon narrowed to the middle face (was the whole underside, x 0.42–0.775), with a `note`. `bottom_left` and `bottom_right` added with `angle_deg: null` (human's OK, reviewer item 6). `mark_corners.py` now shows them.
+- `backend/experiments/volume_faces/check_gate.py`, after the reviewer's items 1–5 and 8:
+  - **Scoring:** the gate is scored over every face with a reading. A measured face that's unmarked or unsolved counts as wrong. Faces without a reading are shown, not scored.
+  - **Rotation error:** marked burst photos only, as the total turn from the line-up's pose.
+  - **Option A** (each marked burst photo's whole pose refined against the marks, alternating with re-solving the faces):
+    - Levenberg–Marquardt (`_pose_fix`) keeps a step only if the cost drops.
+    - The marks are weighted by about 2 numbers per corner, not 80 samples per face.
+    - The wall anchor is a 9×9 grid over the footprint plus one footprint round it, kept to points inside each burst photo.
+    - A photo whose wall moves more than `--wall-sigma` (3 px) is flagged.
+    - Labelled in-sample, not the gate.
+  - Gravity falls back as `scan_volume` does; wall points whose rays miss the wall are dropped.
+- `backend/experiments/volume_faces/sheets/gate_110448_marks.jpg` (new): the marks drawn on 110448's photo.
+- `spec.md`:
+  - the AC list fixed (the go-threshold bullet back under AC 7; the slice-9 note below AC 8);
+  - the slice 13 result and a new slice 13b row;
+  - decisions: "After the slice 13 gate", "Every flat part gets its own outline", "Side views in the FACE training set", option A kept.
+- `face-model-and-angles-plan.md` A1: two new rules, every flat part its own face and about a quarter side views (never of test volumes); the `corner_hidden` tag struck (it contradicted the spec decision).
+- `../milestone.md`:
+  - the "Volumes redesign" parked plan marked partly superseded (taps dropped);
+  - the #38 row, the volumes order and "Needs from you" updated for 13b.
+
+**Results**
+- **AC 11:** `uv run python experiments/volume_faces/check_gate.py`
+
+  | Face | Level | Solved | Error | Residual | Confidence |
+  |---|---|---|---|---|---|
+  | 104222 left | −48° | +2.8° | 50.8°, **sign wrong** | 36.1 px | low (±23°) |
+  | 104222 right | +7° | +8.0° | 1.0° | 40.0 px | low |
+  | 104222 bottom | +30° | +10.4° | 19.6° | 28.5 px | low |
+  | 110448 top | −40° | −37.5° | 2.5° | 5.3 px | low (±10.4°, just over the 10° flag) |
+  | 110448 bottom (middle) | +53° | +54.8° | 1.8° | 5.5 px | confident (±3.9°) |
+  | 110448 bottom_left | — | +60.9° | — | 7.4 px | low (±17°) |
+  | 110448 bottom_right | — | +38.7° | — | 3.6 px | confident (±3.0°) |
+
+  Before the split, 110448's whole-underside "bottom" gave +35.6°, 17.4° off, and the median was 17.4°.
+- **Rotation error between burst photos** (total turn to fit the marks):
+  - 104222: frames 3–5 at 1.84°, 1.85°, 2.03°;
+  - 110448: frames 2, 4, 6, 8 at 0.90°, 0.29°, 0.47°, 0.84°.
+
+  Slice 12's synthetic test broke at about 1°. With the rotations fixed (in-sample): median 6.3°, signs 3/4.
+- **Option A** (in-sample):
+  - 104222: the poses barely move (0.2–0.3°, 1–2 cm), yet the wall still moves 3.0–5.9 px, over the anchor. The faces stay flat at 26–37 px.
+  - 110448: under 0.1° and 0.5 cm, wall under 1 px.
+  - Overall: median 2.9°, signs 3/4.
+  - So no pose that keeps the wall where the line-up checked it explains 104222's marks.
+  - The first version of option A (before the review) let the wall drift 23–45 px and was wrongly reported to the human as "no rescue with the wall held".
+- **104222 diagnostics** (scratch, not kept):
+  - With the scan's wall (+5.7°), left at −48° puts the pyramid's apex 18 cm out and bottom at +30° puts it 8 cm out. They agree only with a wall of about −10° (apex 12.6 cm).
+  - The burst photos keep the wall at +5.7° even with the joint fit's wall prior loosened to 30°.
+  - Cause unknown: the line-up poses (frames 3–5 sit 1.1–1.9 m from the photo, after an arc and a lowered phone), or the readings. There's no wall reading to tell.
+- **Replay** (`uv run python -m accuracy_checks.eval_volume_scan`), before and after the truth.json change:
+  - AC 6 6/7 and AC 7 4/4 in both;
+  - face error median 12.6° → 6.8° (max 27.3° in both): the automatic sweep's 110448 bottom now pairs with the middle face (+58.7°, 5.7° off).
+- **Tests:**
+  - `uv run python -m pytest tests/test_eval_volume_scan.py -q` → 154 passed;
+  - full suite, `uv run python -m pytest` → 1257 passed, 4 skipped, 2 xfailed (25 min 35 s). It started before the truth.json change; the file that reads truth.json was rerun after it (above).
+  - No production code changed this slice, so the scale, angle and bolts accuracy checks weren't run. The app is unchanged.
+- **Speed:** a scan with outlines takes 9–10 s (104222) and 18–22 s (110448) on the PC. Option A adds about 20 s (experiment only).
+
+**Decisions** (recorded in spec: yes)
+- Human:
+  - the controlled gym test (13b) before deciding;
+  - every flat part gets its own outline (marks, labels and readings);
+  - side views in the FACE training set;
+  - the reviewer's items 1–6 and 8 fixed.
+- Agent's: option A kept in `check_gate.py` so it can be rerun; it goes in the end-of-issue clean-up unless 13b needs it.
+
+**Questions for the human:** none open. Item 1 of "Needs from the human" is the gym test.
+
+**Known issues / context for the next session**
+- **Before the human marks the 13b scans,** point the tools at them:
+  - `mark_corners.py` has `IMAGES` and `TRUTH` hard-coded to trial 1, and `check_gate.py` uses `eval_volume_scan.TRUTH`;
+  - write a truth file for the new scans from the human's notes;
+  - pick the burst frames to mark from the replay's line-up (spread over the step).
+- **Reviewer item 9, for slice 14:** `face_planes.solve_faces`' `ValueError` escapes `scan_volume`. A photo face marked with 1–2 corners would be a 500 behind the endpoint (AC 2). Turn it into a `ScanError` when slice 14 wires the endpoint.
+- **A correct face can be flagged:** 110448's top is 2.5° off but its uncertainty is 10.4°, just over the 10° flag, so the app would show it as "unmeasured". Watch how often this happens in 13b.
+- **Scratch** (`C:\Users\samst\AppData\Local\Temp\claude\s\589726193819\scratchpad\`): `gate_diag.py`, `truth_start.py`, `wall_tilt.py`, `loose_wall.py`, `split_bottom.py`, and the replays `replay_before` and `replay_after`.
+
+**Human:** Reviewed: no · Notes:
+
+### 2026-12-08 · Slice 12 review fixes, and slice 13's runner (slice 14's core, built early)
+
+**Status:** Complete. All 13 concerns from the slice 12 review are fixed (the human's OK, 2026-12-08). The slice 13 runner is ready and waits on the human's marks. Uncommitted, together with slice 12.
+
+**What changed**
+- `backend/wall_analysis/face_planes.py`:
+  - **Item 1, the pole:** the free plane's normal now moves within its own tangent plane. The free-plane uncertainty comes from the Hessian of the mean squared residual: the Jacobian of the distances vanished on a perfect fit, which reported 90° on a clean box front.
+  - **Items 2–3, the thresholds:** `_budget` now also counts the photo's corner noise. The flag is at 10° (was 5°) and the residual flag at 6 px.
+  - **Item 6:** `uncertainty_deg` is capped at 90°.
+  - **Item 7:** the guessed flag comes only from used outlines.
+  - **Item 8:** the hinge search runs over [−90°, 90°) and wraps round, with the crossing interpolated (no 1° floor).
+  - **Item 9:** a free plane whose probes leave the valid planes is low confidence.
+  - **Item 10:** the fallback is gone. New `ValueError`s: a photo outline with no area, and no photo edge reaching the wall.
+- `backend/tests/test_face_planes.py` (Tester, from the spec):
+  - **Item 5:** tests for side = −1, both thresholds triggering, a clean box front staying confident, burst entries with fewer than 3 corners, a guessed corner in a burst photo, degenerate photo outlines, and the uncertainty within 0–90°.
+  - **Item 12:** the AC 10 grid is marked `slow`.
+- `backend/experiments/volume_faces/mark_corners.py`:
+  - **Item 4:** a grey margin round each photo takes corners beyond its edge.
+  - **Item 13:** resumes at the first unmarked face; `c` clears a face.
+- `backend/wall_analysis/volume_scan.py`:
+  - `scan_volume(..., face_outlines=None)`. With outlines, `_outline_faces` solves the faces with `face_planes` on the scan's poses, in place of the sweep.
+  - Each face returns its name, outline, steepness, facing, band (`BANDS`), method, views, uncertainty, residual and confidence. The result also gives `depth_cm` and `cameras`.
+  - Gravity and the wall are now computed before the sweep. The automatic path is unchanged.
+- `backend/experiments/volume_faces/check_gate.py` (new), the slice 13 runner:
+  - runs both trial scans with `face_corners.json`;
+  - prints each face against its level reading and AC 11's pass or fail;
+  - measures each burst photo's rotation error (the rotation that best lines the solved faces up with the marks), and shows the angles after 2 rounds of refining those rotations.
+- `backend/experiments/volume_faces/sheets/smear_faces.jpg` (new): the 6 downward faces for the human's smear / no answer.
+- `spec.md`:
+  - the contract: thresholds, the uncertainty definition and its calibration, ValueErrors, either side of the wall, `uncertainty_deg` None with `normal`;
+  - the cm exception extended to `face_planes`;
+  - slice 14's note. `../milestone.md` wording ("scan 15–25 test volumes").
+
+**Results**
+- `uv run python -m pytest tests/test_face_planes.py -q -m "not slow"` → 40 passed, 9 deselected. The Tester's slow run gave 9 passed. AC 10 is unchanged: median 0.70°, max 6.05°.
+- `uv run python -m pytest tests/test_volume_scan.py -q -m "not slow"` → 250 passed, 1 skipped; after `cameras` was added, `tests/test_volume_scan.py tests/test_face_planes.py -m "not slow"` → 290 passed, 1 skipped.
+- **Uncertainty calibration** (612 synthetic faces, 3 seeds, 3 px noise):
+  - the true error is within `uncertainty_deg` on 94.8% of hinge faces and 85% of free faces;
+  - flag at 10°: 34 faces (6%), and every unflagged face is within 5.7°;
+  - flag at 5°: 130 faces (21%), with a median error of 1.2°.
+- **Runner smoke test** with stand-in marks (truth.json's rough outlines laid flat on the wall): every face comes out at exactly the wall angle (+5.7°, +28.6°), with 0 px residual and 0.00° rotation fix. The path runs end to end.
+- **Speed:** with outlines, a scan takes 7.8 s (104222) and 18.2 s (110448), against about 17 s with the sweep.
+
+**Decisions** (recorded in spec: yes; all agent's calls)
+- Uncertainty flag at 10°, the go threshold.
+- Slice 14's `scan_volume` change was built now as slice 13's runner, not as a one-off hook.
+- The rotation error is measured with the solved faces held fixed. That is also the first step of a rotation refinement, if slice 13 needs one.
+
+**Questions for the human**
+1. The stand / smear / no answers for the 6 downward faces in `backend/experiments/volume_faces/sheets/smear_faces.jpg` (sent 2026-12-08): V03 left (+19°) and V05 bottom (+29°), which are "smear" in `standable.json` and "no" under the new rule, and the near-vertical "smear" faces (+1° to +10°). Don't change `standable.json` until the human answers.
+
+**Known issues / context for the next session**
+- **Next:** when `face_corners.json` has the human's marks, run `cd backend && uv run python experiments/volume_faces/check_gate.py`. That is AC 11.
+- **Free-face uncertainty** covers 85%, not 95%. Free faces are the rarer kind (box fronts), and the 10° flag still keeps every unflagged face within 5.7°.
+- **The rotation fix** can absorb a real error in a face's plane, as well as pose error. Read its size as an estimate of the rotation error, not as proof.
+- Uncommitted work now spans slice 12 and this entry: `/checkpoint`.
+
+**Human:** Reviewed: no · Notes:
+
+### 2026-12-08 · Slice 12: Face angles from outlines, synthetic (plus the face-model plan agreed)
+
+**Status:** Complete against AC 10. 13 reviewer concerns open, waiting on the human's OK to fix. Uncommitted.
+
+**What changed**
+- `backend/wall_analysis/face_planes.py` (new): `solve_faces(cameras, outlines)`. Each face's plane comes from its corner outline in the photo and the burst photos, given the scan's poses; wall frame in cm, wall z = 0.
+  - The photo's corners fix the shape on their rays. A plane hypothesis is projected into each burst photo and compared outline to outline (boundary distances both ways), so corners need no identities.
+  - **Hinge:** one unknown, the turn about each photo edge laid on the wall: a 1° grid over −90..90°, then a 0.05° fine grid.
+  - **Free plane:** Levenberg–Marquardt from the best hinge, chosen only when it fits more than 1.5 px RMS better.
+  - **Confidence:** low when seen in the photo only, a guessed corner, edge-on (> 75°), `uncertainty_deg` > 5° (a 2-sigma noise budget), or `residual_px` > 6 px.
+- `backend/tests/test_face_planes.py` (new, Tester, from the spec only): 31 tests. AC 10 on every `synth.scenes()` volume, analytic projection, no rendering; low-confidence cases, hinge and free choice, ValueErrors, determinism. The rotation-error report is marked slow.
+- `backend/experiments/volume_faces/mark_corners.py` (new): the human marks face corners for slice 13 (104222: photo, frames 3–5; 110448: photo, frames 2, 4, 6, 8, the frames the replay lined up on 2026-12-08). Writes `field_captures_volumes/face_corners.json`.
+- `spec.md`:
+  - the decision "Face model and face angles";
+  - slices 10 (replaced), 11 (redefined: test volumes), 12–16;
+  - the "Slice 12: face planes from outlines" contract;
+  - AC 10 and AC 11;
+  - after the Tester's questions: guessed corners keep a best-guess pixel (may be off-image) and count in any image; edge-on faces are held to the 10° bar separately.
+- `face-model-and-angles-plan.md` status set to agreed; `../milestone.md` #38 row, order and needs.
+
+**Results**
+- Tests:
+  - `uv run python -m pytest tests/test_face_planes.py -x -q` → 31 passed (118 s).
+  - Full suite `uv run python -m pytest` → 1239 passed, 4 skipped, 2 xfailed (22 min 54 s).
+- Accuracy checks not run: scale, angle, bolts and detection unchanged.
+- **AC 10: met.** Median normal error 0.70° over 186 faces; worst face not edge-on 6.05° (bar 10°). Edge-on faces are all under 3° and flagged. The photo-only, guessed and edge-on cases are flagged. Other noise seeds: worst 6.1–7.6°.
+- **Rotation error per burst photo** (reported, not pass/fail):
+
+  | Rotation | Median | Max | Faces over 10° |
+  |---|---|---|---|
+  | 0° | 0.65° | 7.5° | 0/186 |
+  | 0.5° | 1.9° | 27.6° | 4/186 |
+  | 1° | 3.0° | 108° | 27/186 |
+
+  At 1°, 214/216 faces also go over the 6 px residual flag.
+- **Speed:** about 0.13 s per face, about 0.2–0.7 s per volume. The hinge polish was changed from golden-section to one fine-grid call, which halved the time with identical results.
+
+**Decisions** (recorded in spec: yes, except the two marked)
+- Agent's calls:
+  - outlines are compared as shapes, not by corner index;
+  - the hinge edge comes from the fit, not from the volume outline;
+  - residual flag at 6 px, not the contract's 4: 3 px corner noise alone gives up to ~5 px on grazing faces. **Not yet in the spec** (reviewer item 2);
+  - `uncertainty_deg` uses a 2-sigma noise budget, not "1 px more": 1 px flagged faces that were within 2°. **Not yet in the spec** (reviewer item 3).
+
+**Questions for the human**
+1. **OK to fix the reviewer's concerns before slice 13?** The agent's plan:
+   - **Before your marking matters:**
+     - item 4: `mark_corners.py` can't place a corner outside the picture. Until fixed, press `s` for a face cut off by the photo edge.
+     - item 1: free faces parallel to the wall report a huge uncertainty and get flagged. Fix: no pole in the parametrisation, cap at 90°.
+   - **Contract and maths:**
+     - items 2–3: put the 6 px and the 2-sigma definition in the spec, and calibrate the uncertainty so the error is within it on about 95% of synthetic faces (today 85%);
+     - item 6: clamp the uncertainty so it can't be `inf` (JSON 500 later);
+     - item 7: the guessed flag only from used entries;
+     - item 8: wrap the hinge run at ±90°;
+     - item 9: flag a face whose views change validity in the Jacobian.
+   - **Tests and tidy-up:**
+     - item 5: the Tester adds tests for side = −1, the thresholds, entries under 3 corners, guessed in a burst photo only, collinear corners;
+     - item 10: drop the near-unreachable fallback;
+     - item 12: mark the AC 10 grid `slow`;
+     - item 13: milestone wording, extend the cm exception to `face_planes`, and resume in `mark_corners.py`.
+2. Non-blocking: in `standable.json`, V03 left (+19°) and V05 bottom (+29°) are "smear". The new rule makes them "no". Do the near-vertical "smear" faces (+1° to +10°) stay?
+
+**Known issues / context for the next session**
+- **The risk for slice 13:** about 1° of random rotation error between burst photos breaks the method (above). Slice 13 measures the real error. If it is near 1°, the next step is refining each burst photo's rotation using the face outlines themselves (a small bundle adjustment), before giving up.
+- `uncertainty_deg` underestimates: the error exceeds it on 15% of hinge faces and 8/23 free faces. 120/193 hinge faces sit at the 1° grid floor.
+- **Slice 13 needs** the poses out of `scan_volume` (today it returns only diagnostics). The plan is to do it through slice 14's `scan_volume(..., face_outlines)` rather than a one-off hook. Agent's call; stated here.
+- **Scratch:** `C:\Users\samst\AppData\Local\Temp\claude\s\364708470160\scratchpad\fp\sanity.py` (quick geometry check), `replay.json` (the 2026-12-08 replay).
+
+**Human:** Reviewed: no · Notes:
 
 ### 2026-12-07 · Slice 9b (in progress): Claude judges standable faces
 

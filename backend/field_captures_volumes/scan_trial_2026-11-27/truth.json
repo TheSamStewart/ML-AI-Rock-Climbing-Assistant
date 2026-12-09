@@ -140,48 +140,59 @@
           "points": "down",
           "polygon": [
             [
-              0.42,
-              0.688
-            ],
-            [
-              0.5,
-              0.68
-            ],
-            [
-              0.6,
-              0.667
-            ],
-            [
-              0.7,
-              0.652
-            ],
-            [
-              0.74,
-              0.643
-            ],
-            [
-              0.775,
-              0.628
-            ],
-            [
-              0.735,
-              0.665
-            ],
-            [
-              0.7,
+              0.518,
               0.681
             ],
             [
-              0.6,
-              0.69
+              0.664,
+              0.659
             ],
             [
-              0.525,
-              0.699
+              0.709,
+              0.676
             ],
             [
-              0.45,
-              0.693
+              0.536,
+              0.697
+            ]
+          ],
+          "note": "2026-12-09 (human): the underside is 3 faces, split by lines B1-B5 and B2-B4 in the slice 13 marks; the +53 reading is the middle one. Polygon narrowed from the whole underside to the middle face's marked corners (was x 0.42-0.775)."
+        },
+        {
+          "name": "bottom_left",
+          "angle_deg": null,
+          "points": "down",
+          "polygon": [
+            [
+              0.414,
+              0.687
+            ],
+            [
+              0.518,
+              0.681
+            ],
+            [
+              0.536,
+              0.697
+            ]
+          ]
+        },
+        {
+          "name": "bottom_right",
+          "angle_deg": null,
+          "points": "down",
+          "polygon": [
+            [
+              0.664,
+              0.659
+            ],
+            [
+              0.788,
+              0.622
+            ],
+            [
+              0.709,
+              0.676
             ]
           ]
         }

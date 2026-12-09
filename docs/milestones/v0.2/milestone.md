@@ -27,7 +27,7 @@ By the end of this milestone, the coaching AI gets richer climbing data and the 
 | [#35](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/35) | Backend folder layout | `refactor/35-backend-folders` | | ✅ Done (docs in `completed/35-backend-folders/`) |
 | [#36](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/36) | Wall measurement close-out (old slice 16) | `feat/36-wall-measurement-closeout` | | ⏳ Waiting on you |
 | [#37](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/37) | Volume retrain | `feat/37-volume-retrain` | | ⏳ Waiting on you |
-| [#38](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/38) | Volume scan gym trial | `feat/38-volume-scan-trial` | | ▶ In progress (redesigned 2026-12-07: the climber taps each face; next is slice 9, the tap test) |
+| [#38](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/38) | Volume scan gym trial | `feat/38-volume-scan-trial` | | ▶ In progress (2026-12-09: slice 12 done (face angles from outlines); the slice 13 gate failed on paper, right on 110448 and wrong on 104222; a controlled gym test (13b) decides whether the face plan goes on) |
 | [#39](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/39) | Wall measurement docs write-up (old slice 17) | `docs/39-wall-measurement-docs` | #36 | ☐ To do |
 | [#40](https://github.com/TheSamStewart/ML-AI-Rock-Climbing-Assistant/issues/40) | Fable review (old slice 18) | `chore/40-fable-review` | #39 | ☐ To do |
 | **Phase 1: measure first** |||||
@@ -68,14 +68,14 @@ flowchart LR
 - **The eval (#41) comes before any prompt enrichment.** Each enrichment's done-when includes "the eval score doesn't drop", so the eval has to exist first.
 - **Hold type (#43) builds the classifier.** #44–#47 probably extend the same call instead of adding new ones.
 - **#37 needs your data, and #38 your gym trials,** so they run alongside the other code work.
-- **Volumes (agreed 2026-12-07):** #38 slice 9 (tap test) → #38 slice 10 (tapping in the app) → #41 (eval and the wall as text; you gather its captures during #38) → #38 slice 11 (gym visit) → #50 (face bands and holds per face into the coaching text). See "Volumes redesign" in Parked plans.
+- **Volumes (agreed 2026-12-08, replacing the 2026-12-07 tap order):** #38 slice 12 (face angles from outlines, synthetic) → #38 slice 13 (the gate: hand-marked corners; failed on paper 2026-12-09) → #38 slice 13b (controlled gym test; stop if it fails) → FACE labels and retrain inside #37 alongside #38 slice 14 → #38 slice 15 (the face model in the scan) → #38 slices 11 + 16 (test volumes, gym test in Expo Go) → #50. #41 can run alongside. See #38's `face-model-and-angles-plan.md`.
 - **The Fable review (#40) includes the coaching prompt.** If you'd rather its prompt changes were scored, move it after #41.
 - #42 (feedback) and #53 (visual) don't depend on anything, so start them whenever suits.
 
 ## Needs from you
 1. **#36:** check the bolt-pattern Settings screen on a phone, and take slab photos. Record the wall angle, a few tape distances and the phone tilt for each.
 2. **#37:** correct both label sets in Roboflow (steps 3 and 6), then train on Colab (step 9).
-3. **#38:** judge slice 9's sheets; then the slice 11 gym visit (scan and tap 15–25 volumes, level readings on each face and the wall beside it). Go thresholds: sign right on ≥ 90% of faces, median error ≤ 10° (2026-12-04), band right on ≥ 70% (2026-12-07).
+3. **#38:** the controlled gym test (slice 13b: 2–3 volumes, straight sideways steps, level readings on every face and the wall; checklist in #38's handover). Only if it passes: add FACE labels during #37's correction pass (rules in #38's `face-model-and-angles-plan.md`, A1); then the slice 11 gym visit (scan 15–25 test volumes, level readings on each face and the wall beside it). Go thresholds: sign right on ≥ 90% of faces, median error ≤ 10° (2026-12-04), band right on ≥ 70% (2026-12-07).
 4. **#41:** about 10 field captures with beta you wrote or approved (prefer some with volumes), gathered while #38 runs, and sign-off on the rubric.
 5. **#43 (when it starts):** 🚩 hold definitions that include orientation (an edge facing down is an undercling, facing sideways a sidepull), written before you label the eval set. See "Orientation decides the label" under Parked plans.
 
@@ -90,6 +90,8 @@ flowchart LR
 ## Parked plans (read before starting the matching issue)
 
 ### Volumes redesign (#38, #41, #49, #50): agreed 2026-12-07
+
+> **Partly superseded 2026-12-08.** The "How" below (the climber taps each face) failed in #38's slice 9 (real photos: sign 7/13, band 3/14) and was dropped. Faces now come from a FACE class in #37's model, and their angles from the burst photos; see #38's `face-model-and-angles-plan.md` and the "Volumes" order under Issues. In "Who does what", #38's slices are now 12–16. The priorities and the #41 / #49 / #50 roles still stand, with "tap" read as "the model's face outline".
 
 **What the coaching AI gets, in priority order (human):**
 1. Each face and its band: steep slab (< −45°), slab (−45..−15°), vertical (−15..+15°), overhang (+15..+45°), roof (> +45°). Enough to know stand vs smear vs underside; exact degrees aren't needed.

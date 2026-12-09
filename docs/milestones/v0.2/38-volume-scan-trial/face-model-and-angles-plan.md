@@ -1,6 +1,6 @@
 # Plan: a face model and face angles from the burst (#38, with #37)
 
-Status: **proposed 2026-12-07, not yet agreed.** Nothing here is in `spec.md` until the human says go.
+Status: **agreed 2026-12-08** (spec decision "Face model and face angles"; slices 11–16). Answers: through holds; labels in #37; ~3 h accepted; the scan instruction in plain words, no measurements; downward faces pressed with a foot are "no". Changed on agreement: no per-corner `corner_hidden` tag in Roboflow (it can't carry one); slice 13 (B2) keeps a guessed flag.
 
 ## Why this plan
 - Slice 9 (taps) failed: right face, wrong angle. The burst's 3D points on plain faces are the weak part, not the camera poses (COLMAP test).
@@ -69,9 +69,11 @@ C. Test data (human): gym volumes with level readings ─────┘
 ### A. Face labels and retraining (lives in #37)
 1. **Labelling rules** (agent writes them into #37's spec):
    - One FACE polygon per visible face, corners on the true corners, through holds.
-   - `corner_hidden` tag where a corner is guessed.
+   - **Every flat part is its own face** (human, 2026-12-09). Where the surface bends, that's a new face, even if it looks like one side of the volume. In slice 13, 110448's "bottom" marked as one face was really 3 and gave a 17° error; split, the middle one was 1.8° off.
+   - ~~`corner_hidden` tag where a corner is guessed.~~ No per-corner tag (spec decision: Roboflow polygons can't carry one); guess the corner and label the face the same way.
    - Every face on every image with a volume.
    - Don't label a face you can't see.
+   - **Side views too** (human, 2026-12-09): the burst photos see volumes from 10–45° to the side, and the model has to outline faces there as well as in the straight-on photo. About a quarter of the FACE images are side views (about 25 of round 1's 100; agent's proportion): burst frames, or photos taken a step or two to the side. **Never from the test volumes:** not 104222 or 110448 (slice 15 judges the model on them), not the 13b volumes, not slice 11's.
 2. **Label while correcting** (human): add FACE polygons during the HOLD/VOLUME correction pass in Roboflow you already have to do, so each image is opened once. Click the corners; Smart Select (SAM) is slower for this because of the notches around holds.
 3. **Labelling in rounds:**
    - Label about 100 volume images first.
