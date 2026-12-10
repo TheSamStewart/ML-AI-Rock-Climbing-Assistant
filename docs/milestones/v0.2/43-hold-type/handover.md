@@ -7,18 +7,19 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | Slice | Scope | Status |
 |---|---|---|
 | 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
-| 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ▶ In progress (tools built and committed in `f543626`; waiting for the human's labels, see newest entry) |
-| 3 | Plan 4b: Roboflow/Kaggle crops, train YOLO-cls and a DINOv2 linear classifier on Colab | ☐ To do |
-| 4 | Local classifier in the backend; fine-tune on our labels; choose or combine | ☐ To do |
-| 5 | App: show each hold's type | ☐ To do |
-| 6 | Coaching check (AC 7) and docs | ☐ To do |
+| 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ✅ Done 2026-12-10 (11 walls, 332 typed holds; pass 2 dropped. Type: Sonnet crops 36.7%, Haiku crops 33.1%, Haiku sheets 33.1%. Facing exact: 47.4% / 37.1% / 38.6%; see newest entry) |
+| 3 | Plan 4b: train a local classifier for type and facing (our labels first, then public datasets) | ☐ To do (moved before the labelling strategy, 2026-12-10) |
+| 4 | Labelling strategy: what a hold's label is (types, jib and macro, size/shape or grip surfaces), from the slice 2 and 3 results | ☐ To do (added 2026-12-10) |
+| 5 | Local classifier in the backend; fine-tune on our labels; choose or combine | ☐ To do |
+| 6 | App: show each hold's type | ☐ To do |
+| 7 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-0. **Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.
+0. ~~**Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.~~ Done 2026-12-10; pass 2 dropped (spec Decisions → "Slice 2 labelling"). 174346 and 174447 were left unlabelled.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
 2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
-3. Before slice 3: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
-4. Before slice 3: approve `torch.hub` (or `timm`) for DINOv2.
+3. Before slice 3's public-data step: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
+4. ~~Approve `torch.hub` (or `timm`) for DINOv2.~~ Already approved 2026-11-28 (spec Decisions → "Confirmed by the human").
 
 ## Rules for agents
 1. At the start of a session, read Status and the newest log entry.
@@ -52,6 +53,56 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-10 · Slice 2: labels, baseline, facing and turned scoring
+
+**Status:** Complete. Pass 2 (blind) was dropped by the human. Facing doesn't go to coaching from Haiku; the slice 3 classifier tries facing instead.
+
+**What changed** (since the 2026-11-29 entry; the facing/8-direction work was committed in `f3c17c4`..`14d5d8f`)
+- `backend/accuracy_checks/label_hold_types.py`:
+  - Facing buttons (Q W E / A S D / Z X C, S = none) and a "turned" tick (T); a volume gets facing none automatically.
+  - Zoom: scroll to zoom at the cursor, drag to pan, double-click to reset, on both the crop and the wall photo (`zoomable()`).
+  - The wall photo is full resolution (was 1400 px); `ASSETS_VERSION` in the `.built` marker rebuilds older cached assets.
+  - Only images are cached by the browser (`Cache-Control: no-store` for the page and JSON), so a restarted tool isn't served stale.
+- `backend/accuracy_checks/hold_type_metrics.py`: `orientation_from_labels`, `facings_from_result`, `score_facing` (exact, within 45°, confusion), `format_facing`; `_pct` renamed `pct`.
+- `backend/accuracy_checks/eval_hold_type.py`: `report()` prints the facing score and the type accuracy on turned holds vs the rest.
+- `backend/wall_analysis/hold_type_defs.py`, `hold_type.py`, `docs/hold_types.md`: 8 facing directions; a volume's facing is always none.
+- `backend/field_captures/*/hold_types.json`: pass 1 labels (11 walls done).
+- Tests (Tester, from the spec): `test_hold_type_metrics.py` +9 functions (23 cases) for facing and turned scoring; `test_label_hold_types.py` and `test_hold_type.py` updated for 8 directions.
+- `spec.md`: contract "slice 2, facing and turned scoring"; slices reordered (3 = classifier, 4 = labelling strategy, then 5–7); Decisions: duplicates labelled once, pass 2 dropped, labelling strategy inputs, facing tried with the classifier.
+
+**Results**
+- Tests: `uv run python -m pytest` → 1322 passed, 28 skipped, 1 xfailed, 0 failed. Touched files: 94 passed.
+- Labels: 11 walls, 332 typed holds (251 with a facing, volumes left out), 35 ticked turned, 59 "can't tell", 5 "not a hold". 174346 (83 holds) and 174447 (115) not labelled; 173154 is 51/58 typed but only 26 have a facing.
+- Baseline on the 11 walls (`eval_hold_type --config <c> --parallel 5 <11 captures>`):
+
+| Config | Type (lenient) | Facing exact / within 45° | Turned / other | Cost per photo | p90 |
+|---|---|---|---|---|---|
+| Haiku sheets (production) | 33.1% | 38.6% / 63.3% | 25.7% / 34.0% | 0.10p | 6.1 s |
+| Haiku crops | 33.1% | 37.1% / 55.8% | 45.7% / 31.6% | 0.16p | 9.2 s |
+| Sonnet crops | 36.7% | 47.4% / 67.3% | 8.6% / 40.1% | 3.1p | 11.2 s |
+
+- Done-when: labels exist for 11 walls (target ~10) ✅; baseline numbers for AC 3 and 4 ✅; "2–3 labelled twice" ✗ (dropped); target not agreed. AC 3 (95%) is far off for every config.
+- Findings: Sonnet only wins on volumes (84% vs 26–29%), and the detector's VOLUME class already matches the human on 34/34. Every model's crops are scaled to one size with no size in the request, so jib/crimp/jug get confused. Sonnet's ≥0.8-confidence answers were 89% right but only 27 of 332.
+
+**Decisions** (recorded in spec: yes)
+- Pass 2 dropped; duplicates (173256, 173344 = 173154) labelled once; labelling strategy slice added, then moved after the classifier; facing tried with the classifier, not sent to coaching from Haiku.
+
+**Questions for the human**
+- Reviewer concerns below (duplicates' labels, 173154's missing facings, stale spec text, unreachable pass-2 code).
+
+**Known issues / context for the next session**
+- Reviewer concerns (not fixed; need the human's OK):
+  1. 173256 has 3 typed holds and 173344 has 2: the eval scores them (337 typed holds, not 332). Reset them, or have the eval skip re-shots.
+  2. 173154: 25 typed holds have no facing and weren't checked for turned; 174142 hold 46 has no facing.
+  3. The eval's "N labelled captures" counts any label file, including empty ones.
+  4. Stale spec text: slice 2's done-when still says "2–3 labelled twice"; the "Double labelling" decision and Reference data still describe pass 2 and 15 captures.
+  5. Pass-2 code (eval's truth2 branch, labeller's pass 2 and ★) is now unreachable.
+  6. Crops are still browser-cached for an hour at a fixed URL (minor; labelling is finished).
+- Held-doc notes (for slice 7): `docs/testing.md` should list `hold_type_metrics` facing scoring and the eval's facing/turned output.
+- All captures come from one gym in one 36-minute session (2026-11-18 17:13–17:49), so any accuracy is for that gym only.
+
+**Human:** Reviewed: <yes/no> · Notes:
 
 ### 2026-11-29 · Slice 2 (in progress): labelling page, scoring, retry fixes
 

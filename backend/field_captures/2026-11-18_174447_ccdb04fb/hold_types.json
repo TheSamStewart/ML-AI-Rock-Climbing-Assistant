@@ -1,0 +1,930 @@
+{
+ "capture": "2026-11-18_174447_ccdb04fb",
+ "pass": 1,
+ "prefilled": true,
+ "prefill_model": "claude-haiku-5-5",
+ "updated_at": "2026-12-10T14:45:26+00:00",
+ "complete": false,
+ "holds": {
+  "0": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "1": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "2": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "3": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "4": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "5": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jib"
+  },
+  "6": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "7": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "8": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "9": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "10": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "11": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "12": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "13": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "14": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "15": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "16": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "17": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "18": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "19": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "20": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "21": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "22": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "23": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "24": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "25": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "26": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "27": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "28": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "29": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pinch"
+  },
+  "30": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "31": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "32": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "33": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "34": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "35": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "36": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "37": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "38": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "39": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "40": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "41": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "42": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "43": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "44": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "45": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "46": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "macro"
+  },
+  "47": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "48": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "49": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "50": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "51": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "52": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "53": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "54": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "55": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "56": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "57": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "58": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "59": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pinch"
+  },
+  "60": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "61": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "62": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "63": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "64": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "65": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "66": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "67": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "68": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "69": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "70": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "71": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "72": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "73": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "74": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "75": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "76": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jib"
+  },
+  "77": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "78": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "79": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "macro"
+  },
+  "80": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "macro"
+  },
+  "81": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "82": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "83": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "84": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "85": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "86": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "87": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "88": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "89": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "90": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "91": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "92": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "93": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "94": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "95": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "96": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "crimp"
+  },
+  "97": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "98": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "99": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "100": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "101": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "102": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "crimp"
+  },
+  "103": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pinch"
+  },
+  "104": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "105": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "other"
+  },
+  "106": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "107": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "crimp"
+  },
+  "108": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pocket"
+  },
+  "109": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pocket"
+  },
+  "110": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pocket"
+  },
+  "111": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "112": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "pocket"
+  },
+  "113": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "other"
+  },
+  "114": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  }
+ }
+}

@@ -335,6 +335,9 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
     truth1: dict[tuple[str, int], tuple] = {}
     truth2: dict[tuple[str, int], tuple] = {}
     pred: dict[tuple[str, int], dict] = {}
+    facing_truth: dict[tuple[str, int], str] = {}
+    facing_pred: dict[tuple[str, int], str | None] = {}
+    turned: set[tuple[str, int]] = set()
     prefill1: dict[tuple[str, int], str | None] = {}
     flags = Counter()
     other: dict[tuple[str, int], str | None] = {}
@@ -343,6 +346,7 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
         result = _read_json(out / folder.name / "result.json")
         if result:
             pred.update({(folder.name, i): p for i, p in metrics.predictions_from_result(result).items()})
+            facing_pred.update({(folder.name, i): f for i, f in metrics.facings_from_result(result).items()})
         if compare:
             prev = _read_json(compare / folder.name / "result.json")
             if prev:
@@ -354,6 +358,9 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
             t, f = metrics.truth_from_labels(file1)
             truth1.update({(folder.name, i): v for i, v in t.items()})
             flags.update(f)
+            facings, turned_ids = metrics.orientation_from_labels(file1)
+            facing_truth.update({(folder.name, i): v for i, v in facings.items()})
+            turned.update((folder.name, i) for i in turned_ids)
             prefill1.update({(folder.name, int(k)): h.get("prefill") for k, h in file1["holds"].items()})
         file2 = _read_json(folder / LABEL_FILES[2])
         if file2:
@@ -369,6 +376,11 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
         changed = metrics.agreement({k: v[0] for k, v in truth1.items()}, prefill1)
         if changed["n"]:
             print(f"you kept Haiku's pre-filled type on {changed['rate']:.1%} of {changed['n']} holds")
+        print(metrics.format_facing(metrics.score_facing(facing_truth, facing_pred), "facing vs your labels (pass 1)"))
+        on_turned = metrics.score({k: v for k, v in truth1.items() if k in turned}, pred)
+        on_rest = metrics.score({k: v for k, v in truth1.items() if k not in turned}, pred)
+        print(f"type accuracy on holds you ticked turned: {metrics.pct(on_turned['accuracy'])} of {on_turned['n']} | "
+              f"on the other holds: {metrics.pct(on_rest['accuracy'])} of {on_rest['n']}")
     if truth2:
         print(metrics.format_score(metrics.score(truth2, pred), "vs your blind labels (pass 2)"))
         own = metrics.agreement({k: v[0] for k, v in truth1.items()}, {k: v[0] for k, v in truth2.items()})

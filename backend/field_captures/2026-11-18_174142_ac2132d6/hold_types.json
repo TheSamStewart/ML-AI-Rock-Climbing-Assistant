@@ -1,0 +1,514 @@
+{
+ "capture": "2026-11-18_174142_ac2132d6",
+ "pass": 1,
+ "prefilled": true,
+ "prefill_model": "claude-haiku-5-5",
+ "updated_at": "2026-12-10T14:45:14+00:00",
+ "complete": false,
+ "holds": {
+  "0": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "1": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "2": {
+   "type": "jug",
+   "type2": null,
+   "facing": "left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "3": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "4": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "5": {
+   "type": "jug",
+   "type2": null,
+   "facing": "down",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "6": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "7": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "8": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "9": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "10": {
+   "type": "jug",
+   "type2": null,
+   "facing": "down",
+   "turned": true,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "11": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "12": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "13": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "14": {
+   "type": "jug",
+   "type2": null,
+   "facing": "right",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "15": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "16": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "17": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "18": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "19": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "20": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "21": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "22": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "23": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "24": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "25": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "26": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "27": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "28": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "29": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "30": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "31": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "32": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "33": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "34": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "35": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "36": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "37": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "38": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "39": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "40": {
+   "type": "jug",
+   "type2": null,
+   "facing": "down-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "41": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "42": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "43": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-right",
+   "turned": false,
+   "flag": null,
+   "prefill": "pocket"
+  },
+  "44": {
+   "type": "jug",
+   "type2": null,
+   "facing": "left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "45": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "46": {
+   "type": "jug",
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "47": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "48": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "49": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "50": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "51": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "52": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "sloper"
+  },
+  "53": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "54": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "55": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "jib"
+  },
+  "56": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "volume"
+  },
+  "57": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "pinch"
+  },
+  "58": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "pinch"
+  },
+  "59": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "pinch"
+  },
+  "60": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "jug"
+  },
+  "61": {
+   "type": "volume",
+   "type2": null,
+   "facing": "none",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "62": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "not_a_hold",
+   "prefill": "jib"
+  }
+ }
+}

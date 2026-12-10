@@ -2,12 +2,13 @@
 types against the human's labels, and agreement between two sets of types.
 Pure functions; eval_hold_type.py does the I/O.
 
-Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 2, scoring".
+Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 2, scoring"
+and "Contracts: slice 2, facing and turned scoring".
 """
 
 from collections import Counter
 
-from wall_analysis.hold_type_defs import HOLD_TYPES
+from wall_analysis.hold_type_defs import FACINGS, HOLD_TYPES
 
 #Confidence bands for "accuracy by confidence band" (AC 3): [low, high).
 BANDS = ((0.0, 0.5), (0.5, 0.8), (0.8, 1.01))
@@ -105,6 +106,61 @@ def score(truth: dict[int, tuple[str, str | None]], pred: dict[int, dict]) -> di
     }
 
 
+def orientation_from_labels(label_file: dict) -> tuple[dict[int, str], set[int]]:
+    """{id: facing} for typed holds other than volumes (a volume's facing is
+    always none by rule, so scoring it would inflate the result), and the ids
+    the human ticked "turned"."""
+    facings: dict[int, str] = {}
+    turned: set[int] = set()
+    for key, h in (label_file.get("holds") or {}).items():
+        if h.get("type") not in HOLD_TYPES:
+            continue
+        if h["type"] != "volume" and h.get("facing") in FACINGS:
+            facings[int(key)] = h["facing"]
+        if h.get("turned") is True:
+            turned.add(int(key))
+    return facings, turned
+
+
+def facings_from_result(result: dict) -> dict[int, str | None]:
+    """{id: facing} from a classify() result; an unknown facing becomes None."""
+    return {t["id"]: t.get("facing") if t.get("facing") in FACINGS else None
+            for t in result.get("types") or [] if isinstance(t, dict) and isinstance(t.get("id"), int)}
+
+
+#FACINGS lists the 8 directions clockwise in 45-degree steps, then "none".
+_DIRECTIONS = FACINGS[:8]
+
+
+def _within_45(a: str, b: str) -> bool:
+    """Same facing, or two directions one 45-degree step apart; the circle wraps (up-left / up)."""
+    if a == b:
+        return True
+    if a not in _DIRECTIONS or b not in _DIRECTIONS:
+        return False
+    steps = abs(_DIRECTIONS.index(a) - _DIRECTIONS.index(b)) % 8
+    return min(steps, 8 - steps) == 1
+
+
+def score_facing(truth: dict[int, str], pred: dict[int, str | None]) -> dict:
+    """Facing on the holds in `truth`: exact, and within one 45-degree step.
+    A missing or None prediction is wrong."""
+    n = len(truth)
+    exact = near = 0
+    confusion: dict[str, Counter] = {}
+    for hold_id, f in truth.items():
+        p = pred.get(hold_id)
+        exact += p == f
+        near += p is not None and _within_45(f, p)
+        confusion.setdefault(f, Counter())[p or "?"] += 1
+    return {
+        "n": n,
+        "accuracy": exact / n if n else None,
+        "within_45": near / n if n else None,
+        "confusion": {k: dict(v) for k, v in confusion.items()},
+    }
+
+
 def agreement(a: dict[int, str | None], b: dict[int, str | None]) -> dict:
     """How often two sets of types agree, over ids typed in both."""
     both = [i for i in a if a[i] is not None and b.get(i) is not None]
@@ -112,7 +168,7 @@ def agreement(a: dict[int, str | None], b: dict[int, str | None]) -> dict:
     return {"n": len(both), "agree": same, "rate": same / len(both) if both else None}
 
 
-def _pct(x) -> str:
+def pct(x) -> str:
     return "  -  " if x is None else f"{x:5.1%}"
 
 
@@ -120,14 +176,14 @@ def format_score(s: dict, title: str) -> str:
     if not s["n"]:
         return f"{title}: no labelled holds"
     lines = [
-        f"{title}: {s['n']} holds | accuracy {_pct(s['accuracy'])} (target 95%; first type only {_pct(s['accuracy_strict'])}) "
-        f"| macro-F1 {s['macro_f1']:.3f} | coverage {_pct(s['coverage'])} | 'other' {_pct(s['other_rate'])}",
+        f"{title}: {s['n']} holds | accuracy {pct(s['accuracy'])} (target 95%; first type only {pct(s['accuracy_strict'])}) "
+        f"| macro-F1 {s['macro_f1']:.3f} | coverage {pct(s['coverage'])} | 'other' {pct(s['other_rate'])}",
         "  class     precision  recall   F1     truth  predicted",
     ]
     for c, m in s["per_class"].items():
-        lines.append(f"  {c:9s} {_pct(m['precision'])}     {_pct(m['recall'])}  {m['f1']:.2f}  {m['support']:5d}  {m['predicted']:5d}")
+        lines.append(f"  {c:9s} {pct(m['precision'])}     {pct(m['recall'])}  {m['f1']:.2f}  {m['support']:5d}  {m['predicted']:5d}")
     lines.append("  by confidence: " + ", ".join(
-        f"{k}: {_pct(v['accuracy'])} of {v['n']}" for k, v in s["bands"].items()))
+        f"{k}: {pct(v['accuracy'])} of {v['n']}" for k, v in s["bands"].items()))
     cols = [c for c in HOLD_TYPES if c in s["confusion"] or any(c in r for r in s["confusion"].values())]
     if any("?" in r for r in s["confusion"].values()):
         cols.append("?")
@@ -135,4 +191,20 @@ def format_score(s: dict, title: str) -> str:
     lines.append("            " + " ".join(f"{c[:6]:>6s}" for c in cols))
     for r in [c for c in HOLD_TYPES if c in s["confusion"]]:
         lines.append(f"  {r:9s} " + " ".join(f"{s['confusion'][r].get(c, 0) or '.':>6}" for c in cols))
+    return "\n".join(lines)
+
+
+def format_facing(s: dict, title: str) -> str:
+    if not s["n"]:
+        return f"{title}: no labelled facings"
+    cols = [f for f in FACINGS if f in s["confusion"] or any(f in r for r in s["confusion"].values())]
+    if any("?" in r for r in s["confusion"].values()):
+        cols.append("?")
+    lines = [
+        f"{title}: {s['n']} holds (volumes left out) | exact {pct(s['accuracy'])} | within 45 deg {pct(s['within_45'])}",
+        "  confusion (rows = human, columns = predicted):",
+        "              " + " ".join(f"{c[:7]:>7s}" for c in cols),
+    ]
+    for r in [f for f in FACINGS if f in s["confusion"]]:
+        lines.append(f"  {r:11s} " + " ".join(f"{s['confusion'][r].get(c, 0) or '.':>7}" for c in cols))
     return "\n".join(lines)

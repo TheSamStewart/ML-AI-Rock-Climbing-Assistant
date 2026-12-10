@@ -1,7 +1,8 @@
 """Tests for accuracy_checks/hold_type_metrics.py (#43 slice 2, scoring).
 
 Written from docs/milestones/v0.2/43-hold-type/spec.md, "Contracts (for the
-Tester): slice 2, scoring", without reading the implementation. Every expected
+Tester): slice 2, scoring" and "... facing and turned scoring", without
+reading the implementation. Every expected
 number below is worked out by hand in the comments. The eval script's API
 paths (real calls) aren't tested.
 
@@ -11,8 +12,16 @@ from collections import Counter
 
 import pytest
 
-from accuracy_checks.hold_type_metrics import agreement, predictions_from_result, score, truth_from_labels
-from wall_analysis.hold_type_defs import HOLD_TYPES
+from accuracy_checks.hold_type_metrics import (
+    agreement,
+    facings_from_result,
+    orientation_from_labels,
+    predictions_from_result,
+    score,
+    score_facing,
+    truth_from_labels,
+)
+from wall_analysis.hold_type_defs import FACINGS, HOLD_TYPES
 
 APPROX = 1e-9
 
@@ -523,3 +532,153 @@ def test_agreement_on_two_label_files():
     a = {i: t for i, (t, _) in t1.items()}
     b = {i: t for i, (t, _) in t2.items()}
     assert agreement(a, b) == {"n": 2, "agree": 1, "rate": 0.5}
+
+
+# --------------------------------------------------------------------------
+# Facing and turned (spec: "slice 2, facing and turned scoring")
+# --------------------------------------------------------------------------
+
+
+def _ho(t=None, facing=None, turned=False, flag=None, t2=None):
+    return {"type": t, "type2": t2, "facing": facing, "turned": turned, "flag": flag, "prefill": None}
+
+
+def test_orientation_from_labels_facings_and_turned():
+    facings, turned = orientation_from_labels(_label_file({
+        "0": _ho("jug", "up"),
+        "1": _ho("crimp", "down-left", turned=True),
+        "2": _ho("sloper", "none"),
+        "3": _ho("volume", "none", turned=True),       # volume: turned yes, facing no
+        "4": _ho("pinch", "north"),                     # facing not in FACINGS
+        "5": _ho("edge", "up", turned=True),            # type not in HOLD_TYPES
+        "6": _ho(flag="unclear"),
+        "7": _ho(flag="not_a_hold"),
+        "8": _ho(),                                     # unlabelled
+        "9": {"type": "rail", "type2": None, "flag": None, "prefill": None},  # older file: no facing/turned
+    }))
+    assert facings == {0: "up", 1: "down-left", 2: "none"}
+    assert isinstance(turned, set)
+    assert turned == {1, 3}
+
+
+def test_orientation_from_labels_empty():
+    assert orientation_from_labels(_label_file({})) == ({}, set())
+
+
+def test_facings_from_result():
+    def entry(i, t, facing="__missing__"):
+        e = {"id": i, "type": t, "type2": None, "confidence": 0.8, "source": "vlm"}
+        if facing != "__missing__":
+            e["facing"] = facing
+        return e
+
+    result = {"types": [
+        entry(0, "jug", "up-left"),
+        entry(1, "volume", "none"),
+        entry(2, "crimp", "north"),
+        entry(3, "crimp", "Up"),
+        entry(4, "crimp", ""),
+        entry(5, "crimp", None),
+        entry(6, "crimp"),
+        entry(7, None, None),
+    ]}
+    assert facings_from_result(result) == {
+        0: "up-left", 1: "none", 2: None, 3: None, 4: None, 5: None, 6: None, 7: None,
+    }
+    assert facings_from_result({"types": []}) == {}
+
+
+# One hold each: (human facing, prediction, exact, within_45). "missing" = no
+# prediction for the hold.
+@pytest.mark.parametrize("truth_f, pred_f, exact, within", [
+    ("up", "up", 1, 1),
+    ("up", "up-right", 0, 1),
+    ("up", "up-left", 0, 1),          # wraps round the circle
+    ("up-left", "up", 0, 1),          # wraps the other way
+    ("down", "down-left", 0, 1),
+    ("up", "right", 0, 0),            # two steps apart
+    ("up-left", "up-right", 0, 0),    # two steps apart across the wrap
+    ("left", "right", 0, 0),          # opposite
+    ("none", "none", 1, 1),
+    ("none", "up", 0, 0),
+    ("up", "none", 0, 0),
+    ("up", None, 0, 0),
+    ("none", None, 0, 0),
+    ("up", "missing", 0, 0),
+])
+def test_score_facing_single_hold(truth_f, pred_f, exact, within):
+    pred = {} if pred_f == "missing" else {1: pred_f}
+    s = score_facing({1: truth_f}, pred)
+    assert s["n"] == 1
+    assert _close(s["accuracy"], exact)
+    assert _close(s["within_45"], within)
+
+
+def test_score_facing_within_45_every_pair():
+    # FACINGS[:8] are clockwise from up in 45 degree steps, so two directions
+    # are within 45 degrees when their index distance round the circle is <= 1.
+    for i, a in enumerate(FACINGS):
+        for j, b in enumerate(FACINGS):
+            if "none" in (a, b):
+                expected = a == b
+            else:
+                d = abs(i - j) % 8
+                expected = min(d, 8 - d) <= 1
+            s = score_facing({1: a}, {1: b})
+            assert _close(s["within_45"], float(expected)), (a, b)
+            assert _close(s["accuracy"], float(a == b)), (a, b)
+
+
+# truth: 1 up, 2 up, 3 right, 4 none, 5 down-left, 6 left
+# pred:  1 up, 2 up-left, 3 down, 4 none, 5 None, 6 (missing), 99 up (not in truth)
+#   exact: 1, 4 -> 2/6; within 45: 1, 2, 4 -> 3/6
+TRUTH_F = {1: "up", 2: "up", 3: "right", 4: "none", 5: "down-left", 6: "left"}
+PRED_F = {1: "up", 2: "up-left", 3: "down", 4: "none", 5: None, 99: "up"}
+
+
+def test_score_facing_hand_worked():
+    s = score_facing(TRUTH_F, PRED_F)
+    assert s["n"] == 6
+    assert _close(s["accuracy"], 2 / 6)
+    assert _close(s["within_45"], 3 / 6)
+
+
+def test_score_facing_confusion():
+    confusion = score_facing(TRUTH_F, PRED_F)["confusion"]
+    nonzero = {k: {p: c for p, c in v.items() if c} for k, v in confusion.items()}
+    assert {k: v for k, v in nonzero.items() if v} == {
+        "up": {"up": 1, "up-left": 1},
+        "right": {"down": 1},
+        "none": {"none": 1},
+        "down-left": {"?": 1},
+        "left": {"?": 1},
+    }
+
+
+@pytest.mark.parametrize("pred", [{}, {1: "up"}])
+def test_score_facing_empty_truth(pred):
+    s = score_facing({}, pred)
+    assert s["n"] == 0
+    assert s["accuracy"] is None
+    assert s["within_45"] is None
+
+
+def test_score_facing_from_a_label_file_and_a_classify_result():
+    labels = _label_file({
+        "0": _ho("jug", "up"), "1": _ho("crimp", "right", turned=True), "2": _ho("volume", "none"),
+        "3": _ho(flag="unclear"), "4": _ho("sloper", "down"),
+    })
+    result = {"types": [
+        {"id": 0, "type": "jug", "type2": None, "confidence": 0.9, "facing": "up-right", "source": "vlm"},
+        {"id": 1, "type": "crimp", "type2": None, "confidence": 0.9, "facing": "right", "source": "vlm"},
+        {"id": 2, "type": "volume", "type2": None, "confidence": 0.9, "facing": "none", "source": "vlm"},
+        {"id": 3, "type": "jug", "type2": None, "confidence": 0.9, "facing": "up", "source": "vlm"},
+        {"id": 4, "type": "sloper", "type2": None, "confidence": 0.9, "facing": "sideways", "source": "vlm"},
+    ]}
+    facings, turned = orientation_from_labels(labels)
+    assert turned == {1}
+    # Scored: 0 (within 45 only), 1 (exact), 4 (bad facing -> None -> wrong). Volume 2 and flagged 3 left out.
+    s = score_facing(facings, facings_from_result(result))
+    assert s["n"] == 3
+    assert _close(s["accuracy"], 1 / 3)
+    assert _close(s["within_45"], 2 / 3)

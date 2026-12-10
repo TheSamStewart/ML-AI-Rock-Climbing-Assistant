@@ -1,0 +1,306 @@
+{
+ "capture": "2026-11-18_174741_4c55e552",
+ "pass": 1,
+ "prefilled": true,
+ "prefill_model": "claude-haiku-5-5",
+ "updated_at": "2026-12-10T14:54:23+00:00",
+ "complete": true,
+ "holds": {
+  "0": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "1": {
+   "type": "jug",
+   "type2": "pinch",
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "2": {
+   "type": "jug",
+   "type2": "pinch",
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "3": {
+   "type": "macro",
+   "type2": "jug",
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "4": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "5": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "6": {
+   "type": "jug",
+   "type2": "pinch",
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "7": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "8": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "9": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "10": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "11": {
+   "type": "jug",
+   "type2": null,
+   "facing": "left",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "12": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "13": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "14": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "15": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "16": {
+   "type": "sloper",
+   "type2": null,
+   "facing": "up-left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "17": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "18": {
+   "type": "jib",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "19": {
+   "type": "jug",
+   "type2": "pinch",
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "20": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "21": {
+   "type": "jug",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "22": {
+   "type": "rail",
+   "type2": null,
+   "facing": "right",
+   "turned": true,
+   "flag": null,
+   "prefill": "macro"
+  },
+  "23": {
+   "type": "macro",
+   "type2": null,
+   "facing": "up",
+   "turned": true,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "24": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "jug"
+  },
+  "25": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "macro"
+  },
+  "26": {
+   "type": "jug",
+   "type2": null,
+   "facing": "right",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "27": {
+   "type": "jug",
+   "type2": null,
+   "facing": "down",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "28": {
+   "type": "jug",
+   "type2": null,
+   "facing": "left",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  },
+  "29": {
+   "type": "rail",
+   "type2": null,
+   "facing": "right",
+   "turned": true,
+   "flag": null,
+   "prefill": "macro"
+  },
+  "30": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "jug"
+  },
+  "31": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "sloper"
+  },
+  "32": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "jug"
+  },
+  "33": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "rail"
+  },
+  "34": {
+   "type": "rail",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "rail"
+  },
+  "35": {
+   "type": null,
+   "type2": null,
+   "facing": null,
+   "turned": false,
+   "flag": "unclear",
+   "prefill": "pocket"
+  },
+  "36": {
+   "type": "crimp",
+   "type2": null,
+   "facing": "up",
+   "turned": false,
+   "flag": null,
+   "prefill": "jug"
+  }
+ }
+}

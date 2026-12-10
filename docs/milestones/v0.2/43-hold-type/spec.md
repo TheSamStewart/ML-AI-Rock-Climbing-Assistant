@@ -227,6 +227,26 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
   - how often the human kept Haiku's pre-fill
   - where pass 2 exists: the score against the blind pass 2, the human's agreement between pass 1 and pass 2, and the model's accuracy against each pass on those captures (the anchoring check)
 
+### Contracts (for the Tester): slice 2, facing and turned scoring
+Added 2026-12-10 (AC 3: turned holds reported separately; facing reported, its target set in #44).
+
+**`accuracy_checks/hold_type_metrics.py`** (pure functions; `truth_from_labels`, `predictions_from_result` and `score` are unchanged):
+- `orientation_from_labels(label_file: dict) -> (facings, turned)`
+  - `facings` is `{int id: facing}` for each hold with a `type` in `HOLD_TYPES` other than `volume`, and a `facing` in `FACINGS`. Volumes are left out because their facing is always `none` by rule, so scoring them would inflate the result.
+  - `turned` is the `set` of int ids with a `type` in `HOLD_TYPES` and `turned` true.
+  - Flagged and untyped holds appear in neither. A typed hold with no facing (an older file, or half-labelled) is left out of `facings`, but is in `turned` if ticked, because the type split doesn't need a facing (agent's choice, 2026-12-10, after the Tester's question).
+- `facings_from_result(result: dict) -> {int id: facing or None}`, from a `classify()` result's `types`: one key per entry with an int id, untyped ones included. A facing not in `FACINGS`, or a missing one, becomes `None`.
+- `score_facing(truth: {id: facing}, pred: {id: facing or None}) -> dict` covers only the holds in `truth`:
+  - **`accuracy`**: the prediction equals the human's facing.
+  - **`within_45`**: exact, or both are directions (not `none`) one 45° step apart round the circle. `up` and `up-left` are one step apart (the circle wraps). `none` only matches `none`.
+  - A missing or `None` prediction is wrong for both.
+  - **`confusion`**: `{human facing: {predicted facing or "?": count}}`.
+  - `n`; `accuracy` and `within_45` are `None` when `truth` is empty.
+
+**`accuracy_checks/eval_hold_type.py`:** after the pass 1 type score, it also prints:
+- the facing score against pass 1 (exact, within 45°, and the confusion table);
+- the type accuracy (lenient, as `score`) on the holds the human ticked "turned", and on all the other typed holds.
+
 ### Contracts (for the Tester): slice 2, orientation
 Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
 
@@ -299,12 +319,13 @@ Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 
 |---|---|---|
 | 1 | **Plan 3 end to end.** `wall_analysis/hold_type.py`: crop each `HOLD` from the full photo (padded, outline drawn), pack the crops into numbered contact sheets, and make one Claude Haiku call with a structured-output schema. It runs in the background after `/detect`, the result is cached in Redis, `GET /hold-types/{id}` serves it, and the worker passes the picked holds' types to the prompt. Unit tests with a mocked client | A real photo gets types for all its holds, and they appear in the coaching prompt. AC 2, 6 and 8 hold. Token count and cost per photo measured |
 | 2 | **The eval set and the eval script.** A labelling helper writes numbered crop sheets per capture for the human to label, plus `accuracy_checks/eval_hold_type.py`. Plan 3 is scored: Haiku with sheets vs full crops, plus Sonnet. **Orientation (human, 2026-12-01; see Decisions → "Type as mounted, then facing"):** the "label as mounted" rule and the facing values in `docs/hold_types.md` + `hold_type_defs.py`; `facing` buttons and a "turned" tick box in the labeller (the 3 captures already labelled get facing and turned added, and their types re-checked); `facing` in `ANSWER_SCHEMA`; the prompt says crops are upright as on the wall, includes a turned-hold example and passes the wall angle; the eval scores facing and splits turned holds; the worker passes `facing` to coaching | Labels (type, facing, turned) exist for about 10 captures (2–3 labelled twice). Baseline numbers for AC 3 and 4, with turned holds and facing reported separately. The target is agreed |
-| 3 | **Plan 4b: train the local classifier.** A dataset script turns the Roboflow / Kaggle boxes into crops with our label map. A Colab notebook trains the candidates (see Decisions: classifier models). Each is scored by the slice-2 eval | Each candidate's AC 3 numbers on the same labels. Weights stored where the backend can load them (`models/`, gitignored like `best.pt`) |
-| 4 | **The local classifier in the backend,** behind the same interface as Plan 3 (a setting chooses `vlm` / `local` / `local+vlm`). Fine-tune on our own labelled holds and on the corrected Plan 3 labels. Try the **appearance-reuse candidate** (nearest neighbour over holds already classified; see Decisions). Choose between them or combine them using the eval | One configuration chosen on AC 1, 3 and 4. Latency on CPU measured |
-| 5 | **App:** poll `/hold-types`, and show each hold's type on the photo (a label or icon per hold, "?" when unsure) | AC 5 |
-| 6 | **Coaching check and docs.** The coaching comparison (AC 7), then `architecture.md`, `decisions.md` and `testing.md`. **Remove the labelling tool** (see Decisions → "Slice 2 labelling") | AC 7. The labelling tool is gone. Issue done |
+| 3 | **Plan 4b: train the local classifier, type and facing** (moved before the labelling strategy, human 2026-12-10). A dataset script turns the Roboflow / Kaggle boxes into crops with our label map. A Colab notebook trains the candidates (see Decisions: classifier models). Each is scored by the slice-2 eval | Each candidate's AC 3 numbers on the same labels. Weights stored where the backend can load them (`models/`, gitignored like `best.pt`) |
+| 4 | **Labelling strategy** (added 2026-12-10, human; see Decisions → "Labelling strategy slice"). Decide from the slice 2 baseline, Sonnet's included, what a hold's label should be: the type list and its definitions (jib and macro as the human described them), and whether a type alone is enough or each hold also needs measured size and shape, or grip surfaces. Re-label where the decision changes the labels | A recorded decision on the labels and what the classifier is given, `docs/hold_types.md` and the prompt updated to match, and the labels consistent with it. Whether slice 3's classifier is retrained on the new labels |
+| 5 | **The local classifier in the backend,** behind the same interface as Plan 3 (a setting chooses `vlm` / `local` / `local+vlm`). Fine-tune on our own labelled holds and on the corrected Plan 3 labels. Try the **appearance-reuse candidate** (nearest neighbour over holds already classified; see Decisions). Choose between them or combine them using the eval | One configuration chosen on AC 1, 3 and 4. Latency on CPU measured |
+| 6 | **App:** poll `/hold-types`, and show each hold's type on the photo (a label or icon per hold, "?" when unsure) | AC 5 |
+| 7 | **Coaching check and docs.** The coaching comparison (AC 7), then `architecture.md`, `decisions.md` and `testing.md`. **Remove the labelling tool** (see Decisions → "Slice 2 labelling") | AC 7. The labelling tool is gone. Issue done |
 
-If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Roboflow dataset (see Goal). If Plan 3 already meets the target cheaply, slice 4 may be cut to a recorded decision.
+If slices 3 and 5 can't beat the target: **fallback** to Roboflow Train on a Roboflow dataset (see Goal). If Plan 3 already meets the target cheaply, slice 5 may be cut to a recorded decision.
 
 ## Decisions
 - **Detect, then classify: don't retrain YOLO with hold types** (2026-11-24, parked plan): the multi-class YOLO got confused. YOLO keeps finding holds, and a second stage names them from close-up crops.
@@ -381,7 +402,7 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - **Cost estimate behind "every hold":** contact sheets of crops make ~200 holds about 8k input + 3k output tokens, about 0.2p on Haiku vs about 4p on Sonnet (Haiku 5.5 $0.10/$0.50, Sonnet 5.5 $2/$10 per million tokens). Measured: 0.097p mean.
 - **The 95% target vs the labels:** a model can't be shown to be more accurate than the labels it's checked against. Borderline holds (small jug vs big crimp, sloper vs pinch) make some disagreement unavoidable, hence the double labelling. Note: 95% coverage together with 95% precision means about 90% of all holds correctly typed.
 - **Same-photo cache (offered, not approved yet):** store the result under a fingerprint of the photo bytes plus its detections (and the classifier model), so a retried or repeated upload reuses the types with no API call and gives the same answer. About 20 lines.
-- **Candidate for slices 3–4: reuse types across photos by appearance** (human, 2026-11-28). Embed each crop (DINOv2, as in Plan 4b) and reuse the type of a very close match among holds already classified or labelled. This is in effect a nearest-neighbour classifier. Measure it on the eval before using it. Risks:
+- **Candidate for slices 3 and 5: reuse types across photos by appearance** (human, 2026-11-28). Embed each crop (DINOv2, as in Plan 4b) and reuse the type of a very close match among holds already classified or labelled. This is in effect a nearest-neighbour classifier. Measure it on the eval before using it. Risks:
   - similar-looking holds of different types
   - wall resets make old entries stale
   - privacy of a shared crop store (no user accounts yet)
@@ -395,11 +416,12 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
 - **Slice 2 labelling** (human, 2026-11-29):
   - **A local click-to-label page** (option C). The human presses a key per hold. Rejected: sheets plus a hand-typed JSON (option A as first proposed), and all-blind labelling (option B: 3–4 times slower).
   - **All 15 field captures** (713 holds): "use whatever you can find in the project". The 7 volume scans in `field_captures_scans.zip` have no detection lists, so they aren't used.
+    - **Duplicates are labelled once** (human, 2026-12-10): 173256 and 173344 are re-shots of the same wall as 173154 (different photo files, same holds). Only 173154 is labelled, so the set is 13 distinct walls. Labelling the re-shots would count the same holds two or three times in accuracy.
   - **Pass 1 is pre-filled with Haiku's answers.** They come from the run of 2026-11-29 with the current prompt and the 17 s budget: p90 4.50 s, 0.098p mean, 100% coverage, no retries. The human corrects them.
-  - **Pass 2 is blind** (agent's recommendation, accepted): about 3 captures, a few days later. Suggested: 173154, 174106 (no volumes) and 174447 (the busiest). Comparing the passes gives the human's agreement with themselves and shows whether the pre-fill swayed pass 1.
+  - **Pass 2 is blind** (agent's recommendation, accepted): about 3 captures, a few days later. Suggested: 173154, 174106 (no volumes) and 174447 (the busiest). ~~Comparing the passes gives the human's agreement with themselves and shows whether the pre-fill swayed pass 1.~~ **Dropped** (human, 2026-12-10): the issue is behind schedule. With no blind pass there's no measure of the human's agreement with themselves or of the pre-fill's sway; the human kept Haiku's type on only 31% of holds, so the sway looks small.
   - **"Can't tell" and "not a hold" flags** (agent's choice): left out of accuracy and reported separately.
   - **Spend approved:** the eval runs, including Sonnet with one crop per hold (about 50p–£1.50 in total).
-  - **The labelling tool is temporary** (human, 2026-11-29). Remove it once it's no longer needed: at the latest in slice 6, or earlier, once both passes are done and slice 4 needs no more labels. Remove:
+  - **The labelling tool is temporary** (human, 2026-11-29). Remove it once it's no longer needed: at the latest in slice 7, or earlier, once slices 3–5 need no more labels. Remove:
     - `backend/accuracy_checks/label_hold_types.py`
     - its tests (`backend/tests/test_label_hold_types.py`)
     - its crop cache, `%TEMP%/label_hold_types/`
@@ -421,7 +443,7 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - **A "turned" tick box** in the labeller marks holds whose type as mounted differs from their shape. The eval reports those holds separately, so a weakness on them isn't hidden in the overall accuracy. If turned holds score badly, fix just those (prompt examples, more labels).
   - **The classifier sees the hold as on the wall:** crops stay unrotated (they already are; `/detect` applies the EXIF rotation), the prompt says so, and the wall angle is passed. Phone roll isn't corrected; only use the app's gravity reading for it if the eval shows facing errors on tilted photos.
   - **Facing data is done in #43, in the same call and label pass** (agent's pick, accepted with the plan), because re-labelling later is the expensive part. #44 keeps the facing accuracy target and how coaching uses it.
-  - **For Plan 4b (slices 3–4):** the public datasets are labelled by shape and have no facing, so they're only a head start. No large-rotation augmentation (it would teach that orientation doesn't matter), and a horizontal flip must swap `left` and `right`. Fine-tune on our labels. If the local model still gets turned holds wrong, Haiku handles those.
+  - **For Plan 4b (slices 3 and 5):** the public datasets are labelled by shape and have no facing, so they're only a head start. No large-rotation augmentation (it would teach that orientation doesn't matter), and a horizontal flip must swap `left` and `right`. Fine-tune on our labels. If the local model still gets turned holds wrong, Haiku handles those.
 - **Facing: 8 directions** (human, 2026-12-06, before any facing was labelled). A 4-way facing loses diagonal pulls (a jug facing 2 o'clock is pulled down and left), which matter for body position. Options offered: 8 directions + none (chosen), ticking several sides (slower, fuzzier to score), a 12-hour clock (finer than a photo shows reliably, mouse-only), or keep 4.
   - `FACINGS` is the 8 compass directions clockwise from up, then `none`. "In between" a pair gets the nearest.
   - **Volumes are always `none`** (human, 2026-12-06: "hard to give a volume a direction"). The holds bolted onto a volume carry the direction, and `volume.py` already measures a volume face's angle from geometry. The labeller fills it in, and `parse_answer` forces it, so a volume never counts as a facing error.
@@ -437,4 +459,11 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
   - **Facing comes before type in the answer schema,** so the model judges the orientation first (the human's pipeline: facing, then type).
   - **The wall angle goes in the request text,** per hold, not drawn on the sheet. It's read from the scale `/detect` already works out.
   - **Facing has no confidence of its own:** the hold's `type_low_confidence` already tells coaching to hedge.
-  - **CLAUDE.md asks for notable decisions in `DECISIONS.md`,** but its product rules keep `docs/decisions.md` closed until the issue is done. They're recorded here, and copied over in slice 6.
+  - **CLAUDE.md asks for notable decisions in `DECISIONS.md`,** but its product rules keep `docs/decisions.md` closed until the issue is done. They're recorded here, and copied over in slice 7.
+- **Labelling strategy slice** (human, 2026-12-10). Added after the slice 2 baseline (Haiku sheets, Haiku crops, Sonnet crops); later slices were renumbered. On 2026-12-10 the human moved it to slice 4, after training the classifier (slice 3). Haiku's saved pre-fill answers scored 31% on the 217 holds labelled when first checked (2026-12-10, part-way through labelling) (jib 0/20, crimp 1/23, pinch 0/13, volume 10/50), and a single type can't describe holds like a macro whose usable part is a dish in its middle. Inputs for the slice:
+  - **Jib** (human): a type, not just a size. It's small, generally has no grip surface, and is used by pushing against it with body position.
+  - **Macro** (human): less about size than about having no single use or grip; an ambiguous hold, and also big.
+  - **Found while checking the baseline:** every crop is scaled to the same size on the sheet and the request carries no size, so the model can't tell a jib from a jug by size. Measured size and shape from the outline and the bolt grid (cm, no AI) is a candidate input (#46 is size and shape).
+  - **Grip surfaces** (each hold as one or more surfaces with position, facing, width, positive or sloping) were discussed as a richer label. A cheap Sonnet test on ~20 crops would show whether a vision model can find them.
+  - **The detector's VOLUME class** matched the human's `volume` on 34 of 34 holds; Haiku got 10 of 50 volumes. Trusting it is a candidate fix.
+- **Facing is tried with the local classifier, not sent to coaching from Haiku** (human, 2026-12-10). Haiku's facing scored 38.6% exact (sheets) on 251 holds, so coaching keeps getting types only. The slice 3 classifier predicts facing as well as type; whether facing reaches coaching is decided once it's accurate enough (or by #44).
