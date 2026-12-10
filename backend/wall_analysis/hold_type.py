@@ -27,7 +27,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 #The types and their definitions (docs/hold_types.md), re-exported here.
 from wall_analysis.hold_type_defs import (  # noqa: F401
-    AS_MOUNTED, FACING_DEFINITIONS, FACING_DIAGONAL, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME,
+    AS_MOUNTED, FACING_BETWEEN, FACING_DEFINITIONS, FACING_VOLUMES, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES,
+    MACRO_VS_VOLUME,
 )
 
 MODEL = "claude-haiku-5-5"
@@ -105,7 +106,7 @@ SYSTEM_PROMPT = (
     "When the wall angle at a hold is given, take it into account.\n\n"
     "Facing (which way the hold's usable side faces, as mounted):\n"
     + "\n".join(f"- {name}: {text}" for name, text in FACING_DEFINITIONS.items())
-    + f"\nDiagonal: {FACING_DIAGONAL}\n\n"
+    + f"\nIn between: {FACING_BETWEEN}\nVolumes: {FACING_VOLUMES}\n\n"
     "Hold types (pick the best one for each hold):\n"
     + "\n".join(f"- {name}: {text}" for name, text in HOLD_TYPE_DEFINITIONS.items())
     + f"\n\nAs mounted: {AS_MOUNTED}\n\n"
@@ -314,6 +315,8 @@ def parse_answer(answer: dict, ids: list[int]) -> dict[int, dict]:
         #A second type only makes sense alongside a first one.
         t2 = t2 if t is not None and t2 in HOLD_TYPES and t2 != t else None
         facing = item.get("facing") if t is not None and item.get("facing") in FACINGS else None
+        #A volume has no single facing (docs/hold_types.md), whatever the model said.
+        facing = "none" if t == "volume" else facing
         found[hold_id] = {"type": t, "type2": t2, "confidence": _confidence(item.get("confidence")), "facing": facing}
     empty = {"type": None, "type2": None, "confidence": None, "facing": None}
     return {i: found.get(i, dict(empty)) for i in ids}

@@ -41,7 +41,8 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image, ImageDraw, ImageOps
 
 from wall_analysis.hold_type_defs import (
-    AS_MOUNTED, FACING_DEFINITIONS, FACING_DIAGONAL, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME,
+    AS_MOUNTED, FACING_BETWEEN, FACING_DEFINITIONS, FACING_VOLUMES, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES,
+    MACRO_VS_VOLUME,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,8 +63,10 @@ PREFILL_MODEL = "claude-haiku-5-5"
 CROP_PAD_FRAC = 0.6
 CROP_MIN_SIDE_PX = 48
 CROP_OUT_PX = 480
-CONTEXT_MAX_SIDE = 1400
 OUTLINE_RGB = (255, 0, 255)
+#Written into each capture's .built marker; bump it when the assets change so
+#cached ones are rebuilt. 2: the context photo is full resolution, for zooming.
+ASSETS_VERSION = "2"
 
 _build_locks: dict[str, threading.Lock] = {}
 _build_locks_guard = threading.Lock()
@@ -115,6 +118,8 @@ def validate_holds(holds: dict, ids: list[int]) -> dict:
                 raise ValueError(f"hold {i}: unknown facing {facing!r}")
             if t is None:
                 raise ValueError(f"hold {i}: facing without a type")
+            if t == "volume" and facing != "none":
+                raise ValueError(f"hold {i}: a volume's facing is none")
         if not isinstance(turned, bool):
             raise ValueError(f"hold {i}: turned must be true or false")
         if turned and t is None:
@@ -265,8 +270,8 @@ def _crop(image: Image.Image, det: dict) -> Image.Image:
 
 
 def build_assets(folder: Path, dest: Path) -> dict[str, list[float]]:
-    """Writes crop_<id>.jpg per labelled hold and a downscaled context.jpg to
-    `dest` (once; reused after), and returns each hold's normalized box
+    """Writes crop_<id>.jpg per labelled hold and a full-resolution context.jpg
+    to `dest` (once; reused after), and returns each hold's normalized box
     [x0, y0, x1, y1] for drawing on the context photo."""
     detections = [d for d in _detections(folder) if d.get("class_name") in LABELLED_CLASSES]
     boxes = {}
@@ -278,7 +283,7 @@ def build_assets(folder: Path, dest: Path) -> dict[str, list[float]]:
         lock = _build_locks.setdefault(folder.name, threading.Lock())
     with lock:
         marker = dest / ".built"
-        if marker.exists():
+        if marker.exists() and marker.read_text() == ASSETS_VERSION:
             return boxes
         dest.mkdir(parents=True, exist_ok=True)
         capture = json.loads((folder / "capture.json").read_text(encoding="utf-8"))
@@ -286,10 +291,8 @@ def build_assets(folder: Path, dest: Path) -> dict[str, list[float]]:
         image.load()
         for d in detections:
             _crop(image, d).save(dest / f"crop_{d['id']}.jpg", quality=90)
-        context = image.convert("RGB")
-        context.thumbnail((CONTEXT_MAX_SIDE, CONTEXT_MAX_SIDE), Image.LANCZOS)
-        context.save(dest / "context.jpg", quality=85)
-        marker.write_text("ok")
+        image.convert("RGB").save(dest / "context.jpg", quality=85)
+        marker.write_text(ASSETS_VERSION)
     return boxes
 
 
@@ -363,7 +366,8 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
                         "facings": list(FACINGS),
                         "facing_definitions": FACING_DEFINITIONS,
                         "as_mounted": AS_MOUNTED,
-                        "facing_diagonal": FACING_DIAGONAL,
+                        "facing_between": FACING_BETWEEN,
+                        "facing_volumes": FACING_VOLUMES,
                     })
                 elif len(parts) == 3 and parts[0] == "img" and parts[1] in captures and _IMAGE_NAME.match(parts[2]):
                     path = cache / parts[1] / parts[2]
@@ -465,6 +469,9 @@ th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); 
 .view { background:#000; border:1px solid var(--line); border-radius:8px; display:flex; align-items:center;
         justify-content:center; height:min(62vh,560px); overflow:hidden; position:relative; }
 .view img { max-width:100%; max-height:100%; display:block; }
+.view > * { transform-origin:0 0; }
+.view.zoomed { cursor:grab; }
+.view.zoomed:active { cursor:grabbing; }
 .ctx { position:relative; display:inline-block; max-height:100%; }
 .ctx img { max-height:min(62vh,560px); }
 .box { position:absolute; border:3px solid var(--accent); box-shadow:0 0 0 2px #000; pointer-events:none; }
@@ -475,7 +482,9 @@ th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); 
 .keys button.t2 { outline:2px dashed #9bb8ff; outline-offset:-4px; }
 .keys button.pre { border-color:var(--warn); border-width:2px; }
 .flags { display:flex; gap:6px; margin-top:6px; flex-wrap:wrap; }
-.facings { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+.facings { display:flex; gap:12px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+.fgrid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:4px; }
+.fgrid button { text-align:left; padding:6px 8px; }
 .facings button.on { background:var(--sel); border-color:var(--sel); }
 .facings button.turned { background:var(--warn); color:#000; }
 .flags button.on { background:var(--warn); color:#000; }
@@ -511,7 +520,7 @@ async function index() {
   const total = captures.reduce((a, c) => a + c.holds, 0);
   const done = captures.reduce((a, c) => a + (c.pass1 ? c.pass1.done : 0), 0);
   app.innerHTML = `<header><h1>Hold labelling</h1><span class="muted">pass 1: ${done}/${total} holds</span></header><main>
-  <p>Each hold gets a <b>type as mounted</b> (the grip a hand uses on it where it's bolted) and a <b>facing</b> (W/A/S/D, O = none). Tick <b>turned</b> (T) when that type isn't what its shape suggests.<br>
+  <p>Each hold gets a <b>type as mounted</b> (the grip a hand uses on it where it's bolted) and a <b>facing</b> (Q W E / A S D / Z X C, laid out like the directions; S = none; a volume is always none). Tick <b>turned</b> (T) when that type isn't what its shape suggests.<br>
   <b>Pass 1</b>: label every capture. Haiku's type is outlined in orange; press <kbd>Enter</kbd> if it's right, or the key for the right type. Facing is never pre-filled.<br>
   <b>Pass 2</b>: in a few days, label the ★ captures again. It's blind (no guesses shown) and doesn't look at pass 1.</p>
   <table><tr><th>Capture</th><th>Holds</th><th>Pass 1 (pre-filled)</th><th></th><th>Pass 2 (blind)</th><th></th></tr>
@@ -526,7 +535,7 @@ async function index() {
 function go(name, pass) { location.search = `?capture=${encodeURIComponent(name)}&pass=${pass}`; }
 
 // ------------------------------------------------------------ labelling view
-let S = null;   // {name, pass, ids, holds, prefill, boxes, classes, types, defs, mvv, facings, fdefs, mounted, diagonal, pos, help}
+let S = null;   // {name, pass, ids, holds, prefill, boxes, classes, types, defs, mvv, facings, fdefs, mounted, between, volumes, pos, help}
 
 async function label(name, pass) {
   app.innerHTML = '<header><h1>Hold labelling</h1></header><main>Preparing crops (first open of a capture takes a few seconds)…</main>';
@@ -541,7 +550,7 @@ async function label(name, pass) {
   }
   S = {name, pass, ids: d.ids, holds, prefill, boxes: d.boxes, classes: d.classes, types: d.types,
        defs: d.definitions, mvv: d.macro_vs_volume, facings: d.facings, fdefs: d.facing_definitions,
-       mounted: d.as_mounted, diagonal: d.facing_diagonal, pos: 0, help: false};
+       mounted: d.as_mounted, between: d.facing_between, volumes: d.facing_volumes, pos: 0, help: false};
   const first = S.ids.findIndex(id => !labelled(id));
   S.pos = first < 0 ? 0 : first;
   render();
@@ -549,7 +558,12 @@ async function label(name, pass) {
 
 const labelled = id => (S.holds[id].type !== null && S.holds[id].facing !== null) || S.holds[id].flag !== null;
 const complete = h => h.type !== null && h.facing !== null;
-const FACING_KEYS = {w: "up", a: "left", s: "down", d: "right", o: "none"};
+// Keys laid out as the directions they mean, S (the centre) = none; insertion
+// order is the on-screen 3x3 grid.
+const FACING_KEYS = {q: "up-left", w: "up", e: "up-right", a: "left", s: "none", d: "right",
+                     z: "down-left", x: "down", c: "down-right"};
+const ARROW = {"up-left": "↖", up: "↑", "up-right": "↗", left: "←", none: "•", right: "→",
+               "down-left": "↙", down: "↓", "down-right": "↘"};
 const keyOfFacing = f => Object.keys(FACING_KEYS).find(k => FACING_KEYS[k] === f).toUpperCase();
 const keyOf = i => String((i + 1) % 10);   // types 0..9 -> keys 1..9, 0
 
@@ -574,8 +588,8 @@ function render() {
       const cls = [h.type === t ? "t1" : "", h.type2 === t ? "t2" : "", (h.type === null && h.flag === null && pre === t) ? "pre" : ""].join(" ");
       return `<button class="${cls}" onclick="setType('${t}', event.shiftKey)" title="${esc(S.defs[t])}"><kbd>${keyOf(i)}</kbd>${t}</button>`;
     }).join("")}</div>
-  <div class="facings"><span class="muted">facing:</span>${S.facings.map(f =>
-      `<button class="${h.facing === f ? "on" : ""}" onclick="setFacing('${f}')" title="${esc(S.fdefs[f])}"><kbd>${keyOfFacing(f)}</kbd>${f}</button>`).join("")}
+  <div class="facings"><span class="muted">facing:</span><div class="fgrid">${Object.values(FACING_KEYS).map(f =>
+      `<button class="${h.facing === f ? "on" : ""}" onclick="setFacing('${f}')" title="${esc(S.fdefs[f])}"><kbd>${keyOfFacing(f)}</kbd>${ARROW[f]} ${f}</button>`).join("")}</div>
     <button class="${h.turned ? "turned" : ""}" onclick="toggleTurned()" title="The type as mounted isn't what its shape suggests"><kbd>T</kbd>turned${h.turned ? " ✓" : ""}</button>
   </div>
   <div class="flags">
@@ -588,17 +602,56 @@ function render() {
     <button onclick="S.help=!S.help;render()"><kbd>H</kbd>definitions</button>
   </div>
   <p class="muted" style="margin:8px 0 0">
-    <b>Number</b> = type as mounted, <b>W/A/S/D</b> = facing up/left/down/right, <b>O</b> = no single facing; once a hold has both it moves on. <b>T</b> first = turned.
+    <b>Number</b> = type as mounted, <b>Q W E / A S D / Z X C</b> = facing, laid out like the directions (<b>S</b> = no single facing; a volume gets none by itself); once a hold has both it moves on. <b>T</b> first = turned.
     <b>Shift+number</b> first = a second type (e.g. a sloping pinch).
+    <b>Scroll</b> on a picture to zoom, drag to move, double-click to reset.
     ${S.pass === 1 ? "<b>Enter</b> = Haiku's guess (orange) is right." : "<b>Enter</b> = keep this answer and move on."}
   </p>
   ${S.help ? `<dl class="help">${S.types.map((t, i) => `<dt>${keyOf(i)} · ${t}</dt><dd>${esc(S.defs[t])}</dd>`).join("")}
     <dt>As mounted</dt><dd>${esc(S.mounted)}</dd>
     <dt>Macro or volume?</dt><dd>${esc(S.mvv)}</dd>
     ${S.facings.map(f => `<dt>${keyOfFacing(f)} · facing ${f}</dt><dd>${esc(S.fdefs[f])}</dd>`).join("")}
-    <dt>Diagonal</dt><dd>${esc(S.diagonal)}</dd>
+    <dt>In between</dt><dd>${esc(S.between)}</dd>
+    <dt>Volumes</dt><dd>${esc(S.volumes)}</dd>
     <dt>T · turned</dt><dd>The type as mounted isn't the type its shape alone would suggest (e.g. a pinch turned so it climbs like a jug).</dd></dl>` : ""}
   </main>`;
+  document.querySelectorAll(".view").forEach(zoomable);
+}
+
+// Wheel zooms a picture about the cursor, drag pans, double-click resets.
+// The zoom starts fresh on each hold because render() rebuilds the views.
+function zoomable(view) {
+  const el = view.firstElementChild;   // the crop, or the wall photo with its box
+  let z = 1, x = 0, y = 0, drag = null;
+  const apply = () => {
+    el.style.transform = `translate(${x}px,${y}px) scale(${z})`;
+    view.classList.toggle("zoomed", z > 1);
+  };
+  view.addEventListener("wheel", e => {
+    e.preventDefault();
+    const nz = Math.min(12, Math.max(1, z * Math.exp(-e.deltaY * 0.0015)));
+    // With the origin at the element's top-left, the point under the cursor is
+    // (cursor - rect.left) on screen; shift by (1 - nz/z) of that to keep it there.
+    const r = el.getBoundingClientRect();
+    x += (1 - nz / z) * (e.clientX - r.left);
+    y += (1 - nz / z) * (e.clientY - r.top);
+    z = nz;
+    if (z === 1) x = y = 0;
+    apply();
+  }, {passive: false});
+  view.addEventListener("pointerdown", e => {
+    if (z === 1) return;
+    drag = {px: e.clientX, py: e.clientY};
+    view.setPointerCapture(e.pointerId);
+  });
+  view.addEventListener("pointermove", e => {
+    if (!drag) return;
+    x += e.clientX - drag.px; y += e.clientY - drag.py;
+    drag = {px: e.clientX, py: e.clientY};
+    apply();
+  });
+  view.addEventListener("pointerup", () => { drag = null; });
+  view.addEventListener("dblclick", () => { z = 1; x = y = 0; apply(); });
 }
 
 let saveChain = Promise.resolve();
@@ -632,14 +685,19 @@ function setType(t, second) {
     if (h.type === null) h.pendingSecond = true;   // the main type comes next
     save(); render(); return;
   }
+  // Changing a volume to another type drops the automatic "none", so the hold
+  // waits for a real facing instead of moving on with it.
+  if (h.type === "volume" && t !== "volume") h.facing = null;
   h.type = t; h.flag = null;
   if (h.type2 === t) h.type2 = null;
+  if (t === "volume") h.facing = "none";
   delete h.pendingSecond;
   save(); complete(h) ? move(1) : render();
 }
 
 function setFacing(f) {
   const h = S.holds[S.ids[S.pos]];
+  if (h.type === "volume" && f !== "none") return;   // a volume's facing is always none
   h.facing = f; h.flag = null;
   save(); complete(h) ? move(1) : render();
 }
@@ -662,6 +720,7 @@ function accept() {
     if (!S.prefill[id]) return;              // nothing to accept
     h.type = S.prefill[id];
     if (h.type2 === h.type) h.type2 = null;
+    if (h.type === "volume") h.facing = "none";
     save();
   }
   h.flag !== null || complete(h) ? move(1) : render();

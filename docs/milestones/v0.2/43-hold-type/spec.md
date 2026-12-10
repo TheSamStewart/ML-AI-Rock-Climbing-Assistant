@@ -27,7 +27,7 @@ Two approaches are built and compared on the same labelled holds (human, 2026-11
   - `type2`: an optional second type (for example a sloping pinch), or `null`.
   - `confidence`: 0–1.
   - `source`: `"vlm"` or `"local"` (which classifier produced it).
-  - `facing` (slice 2, human 2026-12-01): which way the hold's usable side faces as mounted: `up` (pulled down), `down` (undercling), `left`, `right`, or `none` (no single direction: most pinches, macros, jibs, volumes). See Decisions → "Type as mounted, then facing".
+  - `facing` (slice 2, human 2026-12-01): which way the hold's usable side faces as mounted: one of 8 directions, `up` (pulled down), `up-right`, `right`, `down-right`, `down` (undercling), `down-left`, `left`, `up-left`, or `none` (no single direction: most pinches, macros and jibs, and always volumes; 8 directions: human, 2026-12-06). See Decisions → "Type as mounted, then facing".
 - **Fixed list** (human, 2026-11-28; the definitions are in `docs/hold_types.md`): `jug`, `crimp`, `rail`, `sloper`, `pinch`, `pocket`, `macro`, `jib`, `volume`, `other`.
   - **The type is how the hold climbs as mounted,** not the shape of the plastic (human, 2026-12-01).
   - Foothold vs handhold depends on the route, not the hold, so it's left to #47. Incut is #45, size #46. Orientation's labels and classifier output are here (slice 2). #44 scores it and decides how coaching uses it.
@@ -231,14 +231,14 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
 Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
 
 **`wall_analysis/hold_type_defs.py`** (re-exported by `hold_type`), word for word from `docs/hold_types.md`:
-- `FACINGS = ("up", "down", "left", "right", "none")`, in that order.
-- `FACING_DEFINITIONS`: `{facing: text}`, the rows of the doc's Facing table (`Up`, `Down`, `Left`, `Right`, `None`), in `FACINGS` order.
-- `AS_MOUNTED`: the doc's **As mounted:** rule. `FACING_DIAGONAL`: the doc's **Diagonal:** rule.
+- `FACINGS = ("up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left", "none")`, in that order: the 8 directions clockwise from up in 45° steps, then `none` (changed 2026-12-06 from 4 directions; see Decisions → "Facing: 8 directions").
+- `FACING_DEFINITIONS`: `{facing: text}`, the rows of the doc's Facing table (`Up`, `Up-right`, `Right`, `Down-right`, `Down`, `Down-left`, `Left`, `Up-left`, `None`), in `FACINGS` order.
+- `AS_MOUNTED`: the doc's **As mounted:** rule. `FACING_BETWEEN`: the doc's **In between:** rule. `FACING_VOLUMES`: the doc's **Volumes:** rule. (`FACING_DIAGONAL` is gone.)
 
 **`wall_analysis/hold_type.py`:**
-- `SYSTEM_PROMPT` says the crops are upright as on the wall, and contains `AS_MOUNTED`, each facing's definition and `FACING_DIAGONAL`.
+- `SYSTEM_PROMPT` says the crops are upright as on the wall, and contains `AS_MOUNTED`, each facing's definition, `FACING_BETWEEN` and `FACING_VOLUMES`.
 - `ANSWER_SCHEMA`: each hold has `facing`, an enum of `FACINGS`, and it's required. The properties are, in order, `id`, `facing`, `type`, `type2`, `confidence`, so the model gives the facing before the type.
-- `parse_answer`: each entry also has `"facing"`. It's a value in `FACINGS`, otherwise `None`, and always `None` when `type` is `None`. A bad or missing facing doesn't make a hold untyped: its type stands, and it isn't retried.
+- `parse_answer`: each entry also has `"facing"`. It's a value in `FACINGS`, otherwise `None`, and always `None` when `type` is `None`. When `type` is `volume`, `facing` is always `"none"`, whatever the answer said. A bad or missing facing doesn't make a hold untyped: its type stands, and it isn't retried.
 - `classify(image, detections, client, budget_s=None, angles_deg=None)`:
   - `angles_deg` is a list in detection order, as `scale["angles_deg"]`. Each item is a number or `None`.
   - Each request's user text lists the ids, as before. When at least one of those ids has a finite angle, it adds the line `Wall angle at each hold (degrees from vertical, + overhang, - slab): <id>: <angle>, ...`, with each angle rounded to a signed whole number (`+25`, `-5`, `+0`), for those ids only.
@@ -252,15 +252,15 @@ Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 
 
 **`accuracy_checks/label_hold_types.py`** (changes to "slice 2, labelling"):
 - **The label file:** each hold is `{"type", "type2", "facing", "turned", "flag", "prefill"}`.
-  - `facing` is one of `FACINGS` or `null`, and `null` whenever `type` is.
+  - `facing` is one of `FACINGS` or `null`, and `null` whenever `type` is. A `volume`'s facing is `"none"` (or `null` while unlabelled).
   - `turned` is `true` or `false` (default `false`), and `false` whenever `type` is `null`.
 - `validate_holds` returns `{"type", "type2", "facing", "turned", "flag"}` per id:
   - A missing `facing` gives `null`, and a missing `turned` gives `false`.
-  - It also raises `ValueError` for: an unknown facing; a facing without a type; a `turned` that isn't a boolean; `turned` true without a type; a flag together with a facing or `turned` true.
+  - It also raises `ValueError` for: an unknown facing; a facing without a type; a `turned` that isn't a boolean; `turned` true without a type; a flag together with a facing or `turned` true; a `volume` whose facing isn't `null` or `"none"`.
 - **Done:** a hold is done when it has a type **and** a facing, or a flag. `complete` and the progress `done` count use this rule. Progress works `complete` out from the holds, not from the file's stored `complete`.
 - **Older files** (written before facing existed, with no `facing` or `turned` keys) open with their types kept. Their holds count as not done until they get a facing.
 - **Pre-fill:** pass 1 pre-fills the type only. `facing` and `turned` are never pre-filled.
-- `GET /api/capture/<name>` also returns `"facings"`, `"facing_definitions"`, `"as_mounted"` and `"facing_diagonal"`.
+- `GET /api/capture/<name>` also returns `"facings"`, `"facing_definitions"`, `"as_mounted"`, `"facing_between"` and `"facing_volumes"`.
 - **Tests:** keep to 1–2 new tests (the human trimmed this file's tests to what protects the labels).
 
 **Answers to the Tester's questions** (agent's choices, 2026-12-01):
@@ -416,18 +416,24 @@ If slices 3–4 can't beat the target: **fallback** to Roboflow Train on a Robof
 - **Type as mounted, then facing** (human, 2026-12-01, after the orientation comment on issue #43). The same plastic can be a different hold once it's turned, so:
   - **`type` is how the hold climbs where it's bolted,** judged by the labeller standing at the wall, not the shape of the plastic. A pinch turned so it climbs like a jug is `jug`, with `pinch` as `type2` if it can still be pinched. There's no fixed rule like "horizontal pinch → jug": it depends on depth and wall angle, so the labeller judges each hold.
   - **Undercling and sidepull are not types.** Only a change of *grip* changes the type; a change of *pull direction* goes in `facing`. An upside-down jug is `jug` + `facing: down`.
-  - **`facing`: 4 directions + `none`** (`up`, `down`, `left`, `right`, `none`; agent's pick, accepted with the plan). 8 directions were offered and not chosen.
+  - ~~**`facing`: 4 directions + `none`**~~ (agent's pick, 2026-12-01). Replaced by "Facing: 8 directions" (human, 2026-12-06).
   - **Gaston vs sidepull is left to coaching:** the same right-facing edge is a sidepull for one hand and a gaston for the other, so it depends on the route, not the hold.
   - **A "turned" tick box** in the labeller marks holds whose type as mounted differs from their shape. The eval reports those holds separately, so a weakness on them isn't hidden in the overall accuracy. If turned holds score badly, fix just those (prompt examples, more labels).
   - **The classifier sees the hold as on the wall:** crops stay unrotated (they already are; `/detect` applies the EXIF rotation), the prompt says so, and the wall angle is passed. Phone roll isn't corrected; only use the app's gravity reading for it if the eval shows facing errors on tilted photos.
   - **Facing data is done in #43, in the same call and label pass** (agent's pick, accepted with the plan), because re-labelling later is the expensive part. #44 keeps the facing accuracy target and how coaching uses it.
   - **For Plan 4b (slices 3–4):** the public datasets are labelled by shape and have no facing, so they're only a head start. No large-rotation augmentation (it would teach that orientation doesn't matter), and a horizontal flip must swap `left` and `right`. Fine-tune on our labels. If the local model still gets turned holds wrong, Haiku handles those.
+- **Facing: 8 directions** (human, 2026-12-06, before any facing was labelled). A 4-way facing loses diagonal pulls (a jug facing 2 o'clock is pulled down and left), which matter for body position. Options offered: 8 directions + none (chosen), ticking several sides (slower, fuzzier to score), a 12-hour clock (finer than a photo shows reliably, mouse-only), or keep 4.
+  - `FACINGS` is the 8 compass directions clockwise from up, then `none`. "In between" a pair gets the nearest.
+  - **Volumes are always `none`** (human, 2026-12-06: "hard to give a volume a direction"). The holds bolted onto a volume carry the direction, and `volume.py` already measures a volume face's angle from geometry. The labeller fills it in, and `parse_answer` forces it, so a volume never counts as a facing error.
+  - **Scoring (to build later in slice 2):** exact facing accuracy, plus "within one step" (45°) for the 8 directions, the way lenient type accuracy accepts `type2`. `none` only matches `none`.
+  - **Labels reset** (human, 2026-12-06): the 3 pass-1 files (171333, 171935, 172513) were deleted, so every capture starts fresh with the refreshed "as mounted" type pre-fill. The old files are in git at `a481ba4`.
+  - **Keys:** Q W E / A S D / Z X C as a 3×3 grid of the directions, S (the centre) = none. Picking volume sets `none`; changing a volume to another type clears it, so the hold waits for a real facing.
 - **Slice 2 orientation: how** (2026-12-01; the human said "go" to the plan, and the technical choices were the agent's, per CLAUDE.md "How to work with me"):
   - **Order:** the labeller and the classifier first, then the human labels, then `/analysis`, the worker and the scoring are built while the human labels.
   - **The type pre-fill is refreshed:** Haiku is re-run on the 15 captures with the new prompt (about 1.5p), so pass 1's type suggestions follow "as mounted". Label files already created keep the pre-fill they were made with.
   - **Facing is never pre-filled,** so facing accuracy isn't inflated by the human confirming Haiku's guesses.
   - **A typed hold needs a facing to count as done** (`none` is an answer).
-  - **Keys:** W/A/S/D = up/left/down/right, O = none, T = turned. A hold moves on once it has both a type and a facing, in either order.
+  - **Keys:** ~~W/A/S/D, O = none~~; now Q W E / A S D / Z X C laid out like the 8 directions, S = none (2026-12-06). T = turned. A hold moves on once it has both a type and a facing, in either order.
   - **Facing comes before type in the answer schema,** so the model judges the orientation first (the human's pipeline: facing, then type).
   - **The wall angle goes in the request text,** per hold, not drawn on the sheet. It's read from the scale `/detect` already works out.
   - **Facing has no confidence of its own:** the hold's `type_low_confidence` already tells coaching to hedge.

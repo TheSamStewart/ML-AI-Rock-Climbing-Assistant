@@ -36,15 +36,24 @@ AS_MOUNTED = (
     "is a jug facing down). Whether the route uses it as a foothold doesn't change its type."
 )
 
-#Which way the usable side faces (spec Decisions, "Type as mounted, then facing").
-FACINGS = ("up", "down", "left", "right", "none")
+#Which way the usable side faces (spec Decisions, "Type as mounted, then facing";
+#8 directions, human 2026-12-06). The eight directions run clockwise from up in
+#45-degree steps, so two facings' index difference mod 8 is how many steps apart they are.
+FACINGS = ("up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left", "none")
 
 FACING_DEFINITIONS = {
     "up": "The usable side faces up: pulled down, the usual way.",
-    "down": "The usable side faces down: an undercling, pulled up.",
-    "left": "The usable side faces left: a sidepull or a gaston, depending on the hand.",
+    "up-right": "The usable side faces up and to the right (about 1:30 on a clock): pulled down and to the left.",
     "right": "The usable side faces right: a sidepull or a gaston, depending on the hand.",
-    "none": "No single direction: usable from several sides (most pinches, macros and volumes) or only stood on (jibs).",
+    "down-right": "The usable side faces down and to the right: an undercling pulled up and to the left.",
+    "down": "The usable side faces down: an undercling, pulled up.",
+    "down-left": "The usable side faces down and to the left: an undercling pulled up and to the right.",
+    "left": "The usable side faces left: a sidepull or a gaston, depending on the hand.",
+    "up-left": "The usable side faces up and to the left (about 10:30 on a clock): pulled down and to the right.",
+    "none": "No single direction: usable from several sides (most pinches and macros) or only stood on (jibs). "
+            "A volume is always none.",
 }
 
-FACING_DIAGONAL = "a hold that faces between two directions gets the nearer one."
+FACING_BETWEEN = "a hold that faces between two of these directions gets the nearest one."
+
+FACING_VOLUMES = "always none. A volume's faces point many ways, and the holds bolted onto it carry the direction."

@@ -66,7 +66,8 @@ flowchart LR
 
 **Why this order:**
 - **The eval (#41) comes before any prompt enrichment.** Each enrichment's done-when includes "the eval score doesn't drop", so the eval has to exist first.
-- **Hold type (#43) builds the classifier.** #44–#47 probably extend the same call instead of adding new ones.
+- **Hold type (#43) builds the classifier.** #44–#46 probably extend the same call instead of adding new ones.
+- **Footholds (#47) are reasoned out by the LLM, not a trained model** (human, 2026-12-06). Whether a hold is a foothold depends on the route and the climber, so it takes reasoning over our data (hold types, facing, size, positions, the route). #43's labels don't record footholds: a foot-only hold is labelled by its type and facing like any other.
 - **#37 and #38 need your data or a gym trial,** so they run alongside the code work.
 - **The Fable review (#40) includes the coaching prompt.** If you'd rather its prompt changes were scored, move it after #41.
 - #42 (feedback) and #53 (visual) don't depend on anything, so start them whenever suits.
@@ -110,7 +111,7 @@ Since #43 now needs measured accuracy and the eval, **option B fits the new crit
 
 What a hold *is* depends on how it's mounted, not just its shape: the same plastic can be a different hold once it's turned. Full decision: `43-hold-type/spec.md` → Decisions → "Type as mounted, then facing".
 - **`type` = how the hold climbs as mounted.** Only a change of grip changes the type (a turned pinch that climbs like a jug is `jug`).
-- **`facing` = which way it faces:** `up`, `down` (undercling), `left`, `right`, `none`. Undercling and sidepull aren't types. Gaston vs sidepull depends on the hand, so coaching works it out.
+- **`facing` = which way it faces:** 8 directions (`up`, `up-right`, … `up-left`; `down` = undercling) or `none` (human, 2026-12-06; it was 4). Volumes are always `none`. Undercling and sidepull aren't types. Gaston vs sidepull depends on the hand, so coaching works it out.
 - **The classifier sees the hold as on the wall:** unrotated crops, plus the wall angle.
 - **One call, one label pass:** `facing` is labelled and classified in #43 slice 2. **#44 now covers** the facing accuracy target and how coaching uses facing, not a new classifier call.
 - **A "turned" tick box** while labelling, so the eval reports turned holds separately.

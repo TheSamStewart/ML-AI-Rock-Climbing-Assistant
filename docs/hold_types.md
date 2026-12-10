@@ -33,12 +33,18 @@ Which way the hold's usable side faces, as mounted. You pull the opposite way.
 | Facing | How to identify it |
 |---|---|
 | Up | The usable side faces up: pulled down, the usual way. |
-| Down | The usable side faces down: an undercling, pulled up. |
-| Left | The usable side faces left: a sidepull or a gaston, depending on the hand. |
+| Up-right | The usable side faces up and to the right (about 1:30 on a clock): pulled down and to the left. |
 | Right | The usable side faces right: a sidepull or a gaston, depending on the hand. |
-| None | No single direction: usable from several sides (most pinches, macros and volumes) or only stood on (jibs). |
+| Down-right | The usable side faces down and to the right: an undercling pulled up and to the left. |
+| Down | The usable side faces down: an undercling, pulled up. |
+| Down-left | The usable side faces down and to the left: an undercling pulled up and to the right. |
+| Left | The usable side faces left: a sidepull or a gaston, depending on the hand. |
+| Up-left | The usable side faces up and to the left (about 10:30 on a clock): pulled down and to the right. |
+| None | No single direction: usable from several sides (most pinches and macros) or only stood on (jibs). A volume is always none. |
 
-**Diagonal:** a hold that faces between two directions gets the nearer one.
+**In between:** a hold that faces between two of these directions gets the nearest one.
+
+**Volumes:** always none. A volume's faces point many ways, and the holds bolted onto it carry the direction.
 
 **Turned (labelling only):** tick it when the hold's type as mounted isn't the type its shape alone would suggest (for example a pinch turned so it climbs like a jug). The eval reports these holds separately.
 

@@ -31,8 +31,9 @@ from wall_analysis import hold_type
 from wall_analysis.hold_type import HOLD_TYPES, MODEL, HoldTypeError, build_sheets, classify, parse_answer
 
 SPEC_TYPES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
-# Slice 2 orientation (2026-12-01): FACINGS, in this order.
-SPEC_FACINGS = ["up", "down", "left", "right", "none"]
+# Slice 2 orientation: FACINGS, in this order (8 directions clockwise from up,
+# then none; changed 2026-12-06 from 4 directions).
+SPEC_FACINGS = ["up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left", "none"]
 PER_HOLD = 70  # MAX_TOKENS_PER_HOLD (slice 2 orientation; it was 60)
 MAX_SIDE = 1568
 MAX_CROPS_PER_SHEET = 100
@@ -189,8 +190,15 @@ def _type_for(id_, shift=0):
 
 
 def _facing_for(id_, shift=0):
-    # Deterministic facing per id (slice 2 orientation), like _type_for.
-    return SPEC_FACINGS[(id_ + shift) % 5]
+    # Deterministic facing per id (slice 2 orientation), like _type_for. Cycles
+    # through 9 while types cycle through 10, so the fake answers also give
+    # volumes facings other than "none".
+    return SPEC_FACINGS[(id_ + shift) % 9]
+
+
+def _expected_facing(id_, shift=0):
+    # parse_answer: a volume's facing is always "none", whatever the answer said.
+    return "none" if _type_for(id_, shift) == "volume" else _facing_for(id_, shift)
 
 
 def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None):
@@ -210,7 +218,7 @@ def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None)
 def _expected_types(dets, shift=0, confidence=0.8):
     return [
         {"id": i, "type": _type_for(i, shift), "type2": None, "confidence": confidence,
-         "facing": _facing_for(i, shift), "source": "vlm"}
+         "facing": _expected_facing(i, shift), "source": "vlm"}
         for i in _classified_ids(dets)
     ]
 
@@ -460,7 +468,8 @@ import wall_analysis.hold_type_defs as defs
 print("DEFS_PROBE " + json.dumps({
     "loaded": {m: m in sys.modules for m in json.loads(sys.argv[1])},
     "names": [n for n in ("HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
-                          "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_DIAGONAL") if hasattr(defs, n)],
+                          "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_BETWEEN", "FACING_VOLUMES",
+                          "FACING_DIAGONAL") if hasattr(defs, n)],
 }))
 """
 
@@ -477,7 +486,7 @@ def test_hold_type_defs_imports_nothing_heavy():
 
     assert probe["loaded"] == {m: False for m in HEAVY_MODULES}
     assert probe["names"] == ["HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
-                              "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_DIAGONAL"]
+                              "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_BETWEEN", "FACING_VOLUMES"]
 
 
 def test_hold_type_reexports_the_same_objects_as_hold_type_defs():
@@ -490,7 +499,8 @@ def test_hold_type_reexports_the_same_objects_as_hold_type_defs():
     assert hold_type.FACINGS is hold_type_defs.FACINGS
     assert hold_type.FACING_DEFINITIONS is hold_type_defs.FACING_DEFINITIONS
     assert hold_type.AS_MOUNTED is hold_type_defs.AS_MOUNTED
-    assert hold_type.FACING_DIAGONAL is hold_type_defs.FACING_DIAGONAL
+    assert hold_type.FACING_BETWEEN is hold_type_defs.FACING_BETWEEN
+    assert hold_type.FACING_VOLUMES is hold_type_defs.FACING_VOLUMES
 
 
 def test_hold_type_definitions_match_the_hold_types_table():
@@ -542,29 +552,31 @@ def _doc_facing_table():
     assert m, "docs/hold_types.md has no '## Facing' section"
     rows = {}
     for line in m.group(1).splitlines():
-        row = re.match(r"^\|\s*([A-Za-z]+)\s*\|\s*(.+?)\s*\|\s*$", line)
+        row = re.match(r"^\|\s*([A-Za-z-]+)\s*\|\s*(.+?)\s*\|\s*$", line)
         if row and row.group(1).lower() in SPEC_FACINGS:
             rows[row.group(1).lower()] = row.group(2)
     return rows
 
 
-def test_facings_are_the_five_in_spec_order():
+def test_facings_are_the_nine_in_spec_order():
     from wall_analysis import hold_type_defs
 
-    assert tuple(hold_type_defs.FACINGS) == ("up", "down", "left", "right", "none")
+    assert tuple(hold_type_defs.FACINGS) == (
+        "up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left", "none")
 
 
 def test_facing_definitions_match_the_facing_table_in_facings_order():
     from wall_analysis import hold_type_defs
 
     doc = _doc_facing_table()
-    assert list(doc) == SPEC_FACINGS, "the doc's Facing table has Up, Down, Left, Right, None"
+    assert list(doc) == SPEC_FACINGS, "the doc's Facing table has the 8 directions clockwise from Up, then None"
     assert list(hold_type_defs.FACING_DEFINITIONS) == list(hold_type_defs.FACINGS)
     assert dict(hold_type_defs.FACING_DEFINITIONS) == doc
 
 
-@pytest.mark.parametrize("name, label", [("AS_MOUNTED", "As mounted"), ("FACING_DIAGONAL", "Diagonal")])
-def test_as_mounted_and_diagonal_rules_are_word_for_word_from_hold_types_md(name, label):
+@pytest.mark.parametrize("name, label", [("AS_MOUNTED", "As mounted"), ("FACING_BETWEEN", "In between"),
+                                         ("FACING_VOLUMES", "Volumes")])
+def test_as_mounted_and_facing_rules_are_word_for_word_from_hold_types_md(name, label):
     from wall_analysis import hold_type_defs
 
     value = getattr(hold_type_defs, name)
@@ -578,7 +590,8 @@ def test_system_prompt_says_crops_are_upright_and_has_the_facing_rules():
     assert isinstance(prompt, str)
     assert "upright" in prompt.lower(), "the prompt says the crops are upright as on the wall"
     assert hold_type.AS_MOUNTED in prompt
-    assert hold_type.FACING_DIAGONAL in prompt
+    assert hold_type.FACING_BETWEEN in prompt
+    assert hold_type.FACING_VOLUMES in prompt
     for facing in SPEC_FACINGS:
         assert hold_type.FACING_DEFINITIONS[facing] in prompt, facing
 
@@ -610,7 +623,7 @@ def _assert_facing_in_schema(schema):
     # Facing before type, so the model judges the orientation first.
     assert list(props) == ["id", "facing", "type", "type2", "confidence"], list(props)
     facing_enum = list(props["facing"]["enum"])
-    assert sorted(facing_enum) == sorted(SPEC_FACINGS) and len(facing_enum) == 5, facing_enum
+    assert sorted(facing_enum) == sorted(SPEC_FACINGS) and len(facing_enum) == 9, facing_enum
     assert "facing" in item.get("required", []), item.get("required")
 
 
@@ -771,7 +784,8 @@ def test_parse_answer_type2_not_in_list_becomes_none(bad_type2):
 def test_parse_answer_type2_equal_to_type_becomes_none(type_):
     result = parse_answer({"holds": [_hold(3, type_, type_, 0.5)]}, [3])
 
-    assert result[3] == {"type": type_, "type2": None, "confidence": 0.5, "facing": "up"}
+    facing = "none" if type_ == "volume" else "up"  # a volume always faces none
+    assert result[3] == {"type": type_, "type2": None, "confidence": 0.5, "facing": facing}
 
 
 @pytest.mark.parametrize(
@@ -888,6 +902,16 @@ def test_parse_answer_facing_is_none_whenever_type_is_none(facing):
     assert result[3]["facing"] is None
 
 
+@pytest.mark.parametrize("facing", [*SPEC_FACINGS, "north", None, "missing"])
+def test_parse_answer_volume_facing_is_always_none(facing):
+    # Spec (2026-12-06): when type is volume, facing is "none", whatever the answer said.
+    hold = _hold(3, "volume", "macro", 0.7, facing)
+    if facing == "missing":
+        del hold["facing"]
+
+    assert parse_answer({"holds": [hold]}, [3]) == {3: {"type": "volume", "type2": "macro", "confidence": 0.7, "facing": "none"}}
+
+
 # --- classify ---------------------------------------------------------------------
 
 
@@ -939,7 +963,8 @@ async def test_classify_request_settings_per_sheet():
         # Slice 2 orientation: facing (required, before type) and the facing rules.
         _assert_facing_in_schema(fmt["schema"])
         assert any(hold_type.AS_MOUNTED in s for s in _strings(call)), "the as-mounted rule is in the prompt"
-        assert any(hold_type.FACING_DIAGONAL in s for s in _strings(call)), "the diagonal rule is in the prompt"
+        assert any(hold_type.FACING_BETWEEN in s for s in _strings(call)), "the in-between rule is in the prompt"
+        assert any(hold_type.FACING_VOLUMES in s for s in _strings(call)), "the volumes rule is in the prompt"
         # max_tokens = MAX_TOKENS_PER_HOLD x ids asked for + MAX_TOKENS_BASE
         holds, rest = divmod(call["max_tokens"] - base, per_hold)
         assert rest == 0 and 1 <= holds <= MAX_CROPS_PER_SHEET, call["max_tokens"]
@@ -1281,7 +1306,7 @@ async def test_classify_id_left_out_is_retried_alone_and_first_pass_types_are_ke
     for t in expected:
         if t["id"] == target:
             # The retry's answer gives the target its type and its facing.
-            t.update(type=_type_for(target, 3), confidence=0.55, facing=_facing_for(target, 3))
+            t.update(type=_type_for(target, 3), confidence=0.55, facing=_expected_facing(target, 3))
     assert result["types"] == expected
     assert result["retried_sheets"] == 1
     assert result["failed_sheets"] == 0
@@ -2660,6 +2685,6 @@ async def test_classify_bad_or_missing_facing_keeps_the_type_and_is_not_retried(
     assert result["retried_sheets"] == 0 and result["failed_sheets"] == 0
     expected = _expected_types(dets)
     for t in expected:
-        if t["id"] in bad:
+        if t["id"] in bad and t["type"] != "volume":  # a volume's facing is "none" regardless
             t["facing"] = None
     assert result["types"] == expected

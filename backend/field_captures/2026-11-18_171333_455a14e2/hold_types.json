@@ -1,82 +1,106 @@
 {
  "capture": "2026-11-18_171333_455a14e2",
  "pass": 1,
- "prefilled": false,
- "prefill_model": null,
- "updated_at": "2026-12-01T12:25:38+00:00",
+ "prefilled": true,
+ "prefill_model": "claude-haiku-5-5",
+ "updated_at": "2026-12-06T20:39:35+00:00",
  "complete": true,
  "holds": {
   "0": {
    "type": "jug",
    "type2": null,
+   "facing": "up-right",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "1": {
    "type": "volume",
    "type2": null,
+   "facing": "none",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "pinch"
   },
   "2": {
    "type": "jug",
    "type2": null,
+   "facing": "up-right",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "3": {
    "type": "jib",
    "type2": null,
+   "facing": "up",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "4": {
    "type": "jug",
    "type2": null,
+   "facing": "right",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "5": {
    "type": "jug",
    "type2": null,
+   "facing": "up-right",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "6": {
    "type": "jib",
    "type2": null,
+   "facing": "up",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "7": {
    "type": "jib",
    "type2": null,
+   "facing": "down-right",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "sloper"
   },
   "8": {
    "type": "volume",
    "type2": null,
+   "facing": "none",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "volume"
   },
   "9": {
    "type": "jib",
    "type2": null,
+   "facing": "none",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   },
   "10": {
    "type": "volume",
    "type2": null,
+   "facing": "none",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "rail"
   },
   "11": {
    "type": "jug",
    "type2": null,
+   "facing": "up",
+   "turned": false,
    "flag": null,
-   "prefill": null
+   "prefill": "jug"
   }
  }
 }

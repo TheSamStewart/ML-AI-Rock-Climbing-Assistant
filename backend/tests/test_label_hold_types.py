@@ -193,6 +193,7 @@ def test_save_writes_the_file_and_complete_flips(env):
     {"0": {"type2": "sloper"}},                   # type2 without type
     {"0": {"flag": "skip"}},                      # unknown flag
     {"0": {"type": "jug", "flag": "unclear"}},    # flag with a type
+    {"1": {"type": "volume", "facing": "up-left"}},  # a volume always faces none
 ])
 def test_invalid_save_is_400_and_leaves_the_file_unchanged(env, holds):
     _open(env, pass_no=1)
@@ -251,10 +252,14 @@ def test_validate_holds_facing_and_turned_rules():
         "1": {"type": "rail", "type2": None, "facing": "left", "turned": True, "flag": None},
         "4": {"type": None, "type2": None, "facing": None, "turned": False, "flag": "unclear"},
     }
-    for facing in ("up", "down", "left", "right", "none"):
+    directions = ("up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left")
+    for facing in (*directions, "none"):
         assert validate_holds({"0": {"type": "sloper", "facing": facing}}, ids)["0"]["facing"] == facing
+    for facing in (None, "none"):
+        assert validate_holds({"0": {"type": "volume", "facing": facing}}, ids)["0"]["facing"] == facing
 
     invalid = [
+        *({"0": {"type": "volume", "facing": d}} for d in directions),  # a volume's facing isn't null or none
         {"0": {"type": "jug", "facing": "north"}},                 # unknown facing
         {"0": {"facing": "up"}},                                   # facing without a type
         {"0": {"type": "jug", "facing": "up", "turned": "yes"}},   # turned not a boolean
