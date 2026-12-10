@@ -1,0 +1,6 @@
+{
+  "project": "university-of-maine/rock-climbing",
+  "version": 8,
+  "format": "coco",
+  "source": "https://universe.roboflow.com/university-of-maine/rock-climbing/dataset/8"
+}

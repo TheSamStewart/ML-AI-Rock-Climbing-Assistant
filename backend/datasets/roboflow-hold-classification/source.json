@@ -1,0 +1,6 @@
+{
+  "project": "capstone-kz2o9/hold-classification",
+  "version": 1,
+  "format": "coco",
+  "source": "https://universe.roboflow.com/capstone-kz2o9/hold-classification/dataset/1"
+}

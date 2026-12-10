@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 3
+names: ['Hold', 'Marker', 'Volume']
+
+roboflow:
+  workspace: sams-workspace-jh6zp
+  project: 100_trainig_2
+  version: 1
+  license: Private
+  url: https://app.roboflow.com/sams-workspace-jh6zp/100_trainig_2/1

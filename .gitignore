@@ -32,3 +32,13 @@ backend/fakewall_out/
 # Volume scan test feature: every scan's photos and result (~10 MB each),
 # written by POST /dev/volume-scan (docs/milestones/v0.2/38-volume-scan-trial/spec.md).
 backend/field_captures_scans/
+
+# Training datasets (#43): images and the detector's polygon .txt labels stay
+# local (large; the Roboflow workspaces hold them). Hold-type labels and
+# metadata (.xml, .json, .yaml) and the README are tracked.
+backend/datasets/**
+!backend/datasets/**/
+!backend/datasets/README.md
+!backend/datasets/**/*.xml
+!backend/datasets/**/*.json
+!backend/datasets/**/*.yaml

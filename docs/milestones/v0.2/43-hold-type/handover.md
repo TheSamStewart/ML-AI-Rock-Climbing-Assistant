@@ -8,17 +8,18 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 |---|---|---|
 | 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
 | 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ✅ Done 2026-12-10 (11 walls, 332 typed holds; pass 2 dropped. Type: Sonnet crops 36.7%, Haiku crops 33.1%, Haiku sheets 33.1%. Facing exact: 47.4% / 37.1% / 38.6%; see newest entry) |
-| 3 | Plan 4b: train a local classifier for type and facing (our labels first, then public datasets) | ☐ To do (moved before the labelling strategy, 2026-12-10) |
-| 4 | Labelling strategy: what a hold's label is (types, jib and macro, size/shape or grip surfaces), from the slice 2 and 3 results | ☐ To do (added 2026-12-10) |
-| 5 | Local classifier in the backend; fine-tune on our labels; choose or combine | ☐ To do |
-| 6 | App: show each hold's type | ☐ To do |
-| 7 | Coaching check (AC 7) and docs | ☐ To do |
+| 3 | Labelling plan: type definitions (jib, macro), as-mounted and facing rules, crop format, automatic vs human labels, sources and licences | ☐ To do |
+| 4 | Dataset and corrected labels: merge field captures, CVAT and licensed public data into `backend/datasets/`; automatic labels; human corrects uncertain and rare types | ☐ To do |
+| 5 | Train the classifier (type and facing): DINOv2 + heads vs YOLO-cls, scored leave-one-wall-out | ☐ To do |
+| 6 | Local classifier in the backend, behind the same interface as Haiku | ☐ To do |
+| 7 | App: show each hold's type | ☐ To do |
+| 8 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
 0. ~~**Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.~~ Done 2026-12-10; pass 2 dropped (spec Decisions → "Slice 2 labelling"). 174346 and 174447 were left unlabelled.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
 2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
-3. Before slice 3's public-data step: check the Roboflow/Kaggle licences in a browser, and choose: download the datasets yourself, or let the agent add the `roboflow` package (a new dependency).
+3. Slice 4: export the CVAT labels (annotations only is fine) into `backend/datasets/cvat/`. For public data, a free Roboflow account (an API key in `backend/.env`) and a Kaggle login are needed to download; licences are checked by the agent.
 4. ~~Approve `torch.hub` (or `timm`) for DINOv2.~~ Already approved 2026-11-28 (spec Decisions → "Confirmed by the human").
 
 ## Rules for agents
