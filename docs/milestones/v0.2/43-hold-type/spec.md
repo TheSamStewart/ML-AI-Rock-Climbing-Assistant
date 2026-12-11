@@ -225,7 +225,7 @@ The job's final write only replaces an existing key and keeps its TTL (`xx`, `ke
 - After each run, the eval prints:
   - the score against pass 1
   - how often the human kept Haiku's pre-fill
-  - where pass 2 exists: the score against the blind pass 2, the human's agreement between pass 1 and pass 2, and the model's accuracy against each pass on those captures (the anchoring check)
+  - ~~where pass 2 exists: the score against the blind pass 2, the human's agreement between pass 1 and pass 2, and the model's accuracy against each pass on those captures (the anchoring check)~~ Removed in slice 3 with pass 2 (dropped 2026-12-10). The eval skips the re-shots 173256 and 173344, and counts a capture as labelled only when it has a typed hold.
 
 ### Contracts (for the Tester): slice 2, facing and turned scoring
 Added 2026-12-10 (AC 3: turned holds reported separately; facing reported, its target set in #44).
@@ -246,6 +246,33 @@ Added 2026-12-10 (AC 3: turned holds reported separately; facing reported, its t
 **`accuracy_checks/eval_hold_type.py`:** after the pass 1 type score, it also prints:
 - the facing score against pass 1 (exact, within 45°, and the confusion table);
 - the type accuracy (lenient, as `score`) on the holds the human ticked "turned", and on all the other typed holds.
+
+### Contracts (for the Tester): slice 3, label mapping
+Added 2026-12-10; see Decisions → "Slice 3 labelling plan". Slice 4's merge script maps each source's classes with this table. Matching is case-insensitive. **Status:** `exact` = used as is; `flagged` = used, and a sample goes to the human to check; `dropped` = not used for type training.
+
+| Source | Source class | Our type | Status |
+|---|---|---|---|
+| CVAT (`Hold` → `Grip-Type`) | Jug, Crimp, Sloper, Pinch, Pocket, Jib | same name | exact |
+| CVAT (`Hold` → `Grip-Type`) | Edge | rail | flagged |
+| CVAT (label) | Macro | macro | exact |
+| CVAT (label) | Volume | volume | exact |
+| CVAT (label) | Unknown | none | dropped (like "can't tell") |
+| CVAT (label) | start_tag, Downclimb, Skip | none | dropped (not holds) |
+| university-of-maine/rock-climbing | Jug, Crimp, Sloper, Pinch, Pocket | same name | exact |
+| university-of-maine/rock-climbing | Edges | rail | flagged |
+| university-of-maine/rock-climbing | Foothold, Hand-holds | none | dropped |
+| capstone hold-classification | jug, crimp, sloper, pinch, pocket | same name | exact |
+| capstone hold-classification | foot | none | dropped |
+| patrick climbingholddetection | Jug, Crimp, Sloper, Pinch, Pocket | same name | exact |
+| personal clinbingholdtype | Jug, Crimp, Sloper, Pinch, Pocket | same name | exact |
+| personal clinbingholdtype | Foothold, Other | none | dropped |
+| field captures (`hold_types.json`) | the human's `type` / `type2` | same | exact |
+
+**Facing:**
+- **Fine scale** (field captures): the 9 `FACINGS`.
+- **Coarse scale:** `up`, `side`, `down`, `none`. From the fine scale: `up-left`, `up`, `up-right` → `up`; `left`, `right` → `side`; `down-left`, `down`, `down-right` → `down`; `none` → `none`.
+- **CVAT `Orientation`:** `Upward` → `up`; `Side (opens left or right)` → `side`; `Downward (under cling)` → `down`; `Wrapped (Gaston)` → `none`. A CVAT `Volume` is always `none`; a CVAT hold with no `Orientation` has no facing.
+- **Public sources have no facing.** Images from rotated or flipped copies (the train splits of patrick and clinbingholdtype) are never used for facing.
 
 ### Contracts (for the Tester): slice 2, orientation
 Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
@@ -306,7 +333,7 @@ Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 
 8. The full test suite passes.
 
 ## Reference data
-- **Eval:** `backend/field_captures/*/` (15 captures with full photos and detections). The human's labels go in `backend/field_captures/<capture>/hold_types.json`, and the blind second labelling in `hold_types_2.json`. The format is in "Contracts: slice 2, labelling".
+- **Eval:** `backend/field_captures/*/` (15 captures with full photos and detections; 13 distinct walls, as 173256 and 173344 re-shoot 173154). The human's labels go in `backend/field_captures/<capture>/hold_types.json`. (The blind second labelling, `hold_types_2.json`, was dropped.) The format is in "Contracts: slice 2, labelling".
 - **Plan 4b training data** (licences to be confirmed in a browser; automated fetches of these pages were refused, 2026-11-28):
   - [Rock climbing, University of Maine](https://universe.roboflow.com/university-of-maine/rock-climbing): Crimp, Edges, Foothold, Jug, Pinch, Pocket, Sloper; MIT according to its image metadata.
   - [Climbing Replica Test](https://universe.roboflow.com/loboflow-go1lj/climbing-replica-test): about 3,100 images, crimp / jug / pinch / pocket / sloper; licence unknown.
@@ -318,7 +345,7 @@ Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 
 | Slice | Scope | Done when |
 |---|---|---|
 | 1 | **Plan 3 end to end.** `wall_analysis/hold_type.py`: crop each `HOLD` from the full photo (padded, outline drawn), pack the crops into numbered contact sheets, and make one Claude Haiku call with a structured-output schema. It runs in the background after `/detect`, the result is cached in Redis, `GET /hold-types/{id}` serves it, and the worker passes the picked holds' types to the prompt. Unit tests with a mocked client | A real photo gets types for all its holds, and they appear in the coaching prompt. AC 2, 6 and 8 hold. Token count and cost per photo measured |
-| 2 | **The eval set and the eval script.** A labelling helper writes numbered crop sheets per capture for the human to label, plus `accuracy_checks/eval_hold_type.py`. Plan 3 is scored: Haiku with sheets vs full crops, plus Sonnet. **Orientation (human, 2026-12-01; see Decisions → "Type as mounted, then facing"):** the "label as mounted" rule and the facing values in `docs/hold_types.md` + `hold_type_defs.py`; `facing` buttons and a "turned" tick box in the labeller (the 3 captures already labelled get facing and turned added, and their types re-checked); `facing` in `ANSWER_SCHEMA`; the prompt says crops are upright as on the wall, includes a turned-hold example and passes the wall angle; the eval scores facing and splits turned holds; the worker passes `facing` to coaching | Labels (type, facing, turned) exist for about 10 captures (2–3 labelled twice). Baseline numbers for AC 3 and 4, with turned holds and facing reported separately. The target is agreed |
+| 2 | **The eval set and the eval script.** A labelling helper writes numbered crop sheets per capture for the human to label, plus `accuracy_checks/eval_hold_type.py`. Plan 3 is scored: Haiku with sheets vs full crops, plus Sonnet. **Orientation (human, 2026-12-01; see Decisions → "Type as mounted, then facing"):** the "label as mounted" rule and the facing values in `docs/hold_types.md` + `hold_type_defs.py`; `facing` buttons and a "turned" tick box in the labeller (the 3 captures already labelled get facing and turned added, and their types re-checked); `facing` in `ANSWER_SCHEMA`; the prompt says crops are upright as on the wall, includes a turned-hold example and passes the wall angle; the eval scores facing and splits turned holds; the worker passes `facing` to coaching | Labels (type, facing, turned) exist for about 10 captures (~~2–3 labelled twice~~: pass 2 dropped 2026-12-10). Baseline numbers for AC 3 and 4, with turned holds and facing reported separately. The target is agreed |
 | 3 | **Labelling strategy** (added 2026-12-10, human; see Decisions → "Labelling strategy slice"). Decide from the slice 2 baseline, Sonnet's included, what a hold's label should be: the type list and its definitions (jib and macro as the human described them), and whether a type alone is enough or each hold also needs measured size and shape, or grip surfaces. Re-label where the decision changes the labels | A recorded decision on the labels and what the classifier is given, `docs/hold_types.md` and the prompt updated to match, and the labels consistent with it. What slice 4 builds and labels |
 | 4 | **The dataset and corrected labels** (human, 2026-12-10). A merge script puts the field captures, the CVAT set (the detector's ~56 annotated wall photos, `training_1`…) and the public datasets that pass the licence check into one format under `backend/datasets/` (image, box, source, licence, label, who labelled it), with duplicates removed. Automatic labels: public class names mapped to ours, volume from the detector's class, size measured, and (later) confident classifier answers. The labelling tool opens any source; the human corrects the uncertain and rare-type holds, pre-filled by a quick first classifier on the slice 2 labels | One merged, de-duplicated dataset with consistent labels and enough of each type (about 100+ where possible) |
 | 5 | **Plan 4b: train the local classifier, type and facing** (after the dataset slice, human 2026-12-10; see Decisions → "Detector, then classifier"). A dataset script turns the Roboflow / Kaggle boxes into crops with our label map. A Colab notebook trains the candidates (see Decisions: classifier models). Each is scored by the slice-2 eval | Each candidate's AC 3 numbers on the same labels. Weights stored where the backend can load them (`models/`, gitignored like `best.pt`) |
@@ -345,7 +372,7 @@ If slices 5 and 6 can't beat the target: **fallback** to Roboflow Train on a Rob
 - **Classify volumes too, and separate macro from volume** (human, 2026-11-28). Macro face angles and what the coaching AI is told about macros are **#57**, not #43.
 - ~~**Accuracy is measured on the shown types only:** ≥ 95% correct, excluding "?"~~ (human, 2026-11-28). *Replaced by "Slice 1 follow-ups": measured over all holds.*
 - ~~**Coverage: at least 95% of holds get a type**, so no more than 5% are "?"~~ (human, 2026-11-28). *Replaced by "Slice 1 follow-ups": 100%.*
-- **Double labelling** (human, 2026-11-28): the human labels about 10 captures, then 2–3 of them again a few days later without looking. Their agreement with themselves is the most the eval can show. Below 95%, tighten `docs/hold_types.md`, merge types that keep getting confused, or revisit the target.
+- ~~**Double labelling**~~ (human, 2026-11-28; **dropped** 2026-12-10, see "Slice 2 labelling"): the human labels about 10 captures, then 2–3 of them again a few days later without looking. Their agreement with themselves is the most the eval can show. Below 95%, tighten `docs/hold_types.md`, merge types that keep getting confused, or revisit the target.
 - **Slice 1 choices** (human, 2026-11-28):
   - **A background job in the API** (`asyncio.create_task` after `/detect`, with the async Anthropic client). If it slows the API, it moves to a Celery task on its own queue.
   - `ANTHROPIC_API_KEY` is added to the `api` service in `docker-compose.yml`.
@@ -401,7 +428,7 @@ If slices 5 and 6 can't beat the target: **fallback** to Roboflow Train on a Rob
   - **How Plan 3 and 4b fit:** every corrected Haiku label becomes training data for Plan 4b. If the local classifier reaches the target, it can type every hold for free, with Haiku kept for the picked holds or dropped.
   - **Classifying every hold on demand** (only when the user opens a "show types" view) was rejected: the first look is slow, and coaching would need its own call; at about 0.1p per photo the saving isn't worth it.
   - **Cost estimate behind "every hold":** contact sheets of crops make ~200 holds about 8k input + 3k output tokens, about 0.2p on Haiku vs about 4p on Sonnet (Haiku 5.5 $0.10/$0.50, Sonnet 5.5 $2/$10 per million tokens). Measured: 0.097p mean.
-- **The 95% target vs the labels:** a model can't be shown to be more accurate than the labels it's checked against. Borderline holds (small jug vs big crimp, sloper vs pinch) make some disagreement unavoidable, hence the double labelling. Note: 95% coverage together with 95% precision means about 90% of all holds correctly typed.
+- **The 95% target vs the labels:** a model can't be shown to be more accurate than the labels it's checked against. Borderline holds (small jug vs big crimp, sloper vs pinch) make some disagreement unavoidable, hence the double labelling (since dropped, so the labels' own consistency is unmeasured). Note: 95% coverage together with 95% precision means about 90% of all holds correctly typed.
 - **Same-photo cache (offered, not approved yet):** store the result under a fingerprint of the photo bytes plus its detections (and the classifier model), so a retried or repeated upload reuses the types with no API call and gives the same answer. About 20 lines.
 - **Candidate for slices 5–6: reuse types across photos by appearance** (human, 2026-11-28). Embed each crop (DINOv2, as in Plan 4b) and reuse the type of a very close match among holds already classified or labelled. This is in effect a nearest-neighbour classifier. Measure it on the eval before using it. Risks:
   - similar-looking holds of different types
@@ -483,4 +510,11 @@ If slices 5 and 6 can't beat the target: **fallback** to Roboflow Train on a Rob
   - **Orientation** (agent's choice): `Upward` → up, `Downward` → down, `Wrapped` → none. `Side` is split into left or right automatically (which way the hold opens). `Upward` can't be split into up-left / up / up-right, so facing trained on CVAT labels uses a coarse scale (up / side / down / none); the 8-direction labels from slice 2 stay the test for the fine scale.
   - `Macro` → macro, `Volume` → volume, `Unknown` → left out (like "can't tell"); `start_tag` and `Downclimb` aren't holds.
 - **Labels are tracked in git, images aren't** (human, 2026-12-10): `.gitignore` keeps `backend/datasets/**` local except `.xml`, `.json`, `.yaml` and the README. The detector's polygon `.txt` labels (169 MB) stay local; the Roboflow workspaces hold them.
+- **Slice 3 labelling plan** (human, 2026-12-10; approach A of three: B, labels by property with the type from rules, deferred until slice 5's scores are known; C, fewer types, rejected):
+  - **The 10 types stay.** Definitions changed in `docs/hold_types.md` / `hold_type_defs.py`: jib (small, generally no grip surface, pushed against with body position), macro (no single use or grip, ambiguous, also big), and the crimp / rail line (a short edge is a crimp, a long one you can move along is a rail).
+  - **Source classes** are mapped by the contract "slice 3, label mapping". **Footholds and "Other" are dropped:** a sample of 40 from each source (agent, 2026-12-10) showed Maine's "Foothold" about half jib-like, capstone's "foot" mostly small crimps and edges, and ClinbingHoldType's "Foothold" and "Other" mid-size holds, volumes and macros. The human's 641 CVAT jibs are enough.
+  - **Facing has two scales:** fine (8 directions + none, field captures) and coarse (up / side / down / none, CVAT). Side is split into left / right automatically where possible (a mirrored crop swaps them), with the human checking the unsure ones.
+  - **Every label records its source:** human, mapped, flagged, or pseudo (a confident classifier answer). The test sets are human labels only: the field captures (full rules) and the CVAT labels (coarse scale, leave-one-photo-out).
+  - **Classifier inputs, not labels:** the crop (padded box, no outline); size in cm where a bolt grid gives it; size relative to the other holds in the same photo, for every full-wall source; the detector's class. Grip surfaces are out of #43.
+  - **Pass 2 is removed** from the eval now and from the labelling tool when slice 4 rebuilds it, so the tool isn't changed twice.
 

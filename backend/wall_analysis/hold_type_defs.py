@@ -14,13 +14,13 @@ HOLD_TYPES = ("jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib
 #the coaching LLM.
 HOLD_TYPE_DEFINITIONS = {
     "jug": "Deep, positive hold you can wrap your whole hand round. Includes buckets and horns.",
-    "crimp": "Small, hand-sized edge that only takes the finger pads.",
-    "rail": "A long edge you can move your hands along, such as the edge of a roof. Covers \"edges\".",
+    "crimp": "A short edge, hand-sized or smaller, that only takes the finger pads. An edge too short to move your hands along.",
+    "rail": "A long edge you can move your hands along, such as the edge of a roof. A short edge is a crimp.",
     "sloper": "Rounded, with no positive edge. Held by friction and an open hand.",
     "pinch": "Gripped by squeezing between thumb and fingers.",
     "pocket": "A hole that takes 1–3 fingers.",
-    "macro": "A very large hold, usually fibreglass, gripped directly, often in several places. It's a hold, not a volume.",
-    "jib": "A tiny screw-on chip, only usable as a foot.",
+    "macro": "A big hold with no single use or grip: it can be held in several ways and places, so it's ambiguous. Usually fibreglass. It's a hold, not a volume.",
+    "jib": "A small hold, generally with no grip surface, used by pushing against it with body position (usually as a foot). Includes tiny screw-on chips.",
     "volume": "A large shape bolted to the wall, with other holds bolted onto it. Not gripped as a hold itself.",
     "other": "Anything that isn't one of the types above (e.g. a feature with no clear grip type).",
 }

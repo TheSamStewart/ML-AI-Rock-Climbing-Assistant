@@ -7,13 +7,13 @@ The hold types the app recognises, and how to tell them apart. It's used for lab
 | Type | How to identify it |
 |---|---|
 | Jug | Deep, positive hold you can wrap your whole hand round. Includes buckets and horns. |
-| Crimp | Small, hand-sized edge that only takes the finger pads. |
-| Rail | A long edge you can move your hands along, such as the edge of a roof. Covers "edges". |
+| Crimp | A short edge, hand-sized or smaller, that only takes the finger pads. An edge too short to move your hands along. |
+| Rail | A long edge you can move your hands along, such as the edge of a roof. A short edge is a crimp. |
 | Sloper | Rounded, with no positive edge. Held by friction and an open hand. |
 | Pinch | Gripped by squeezing between thumb and fingers. |
 | Pocket | A hole that takes 1–3 fingers. |
-| Macro | A very large hold, usually fibreglass, gripped directly, often in several places. It's a hold, not a volume. |
-| Jib | A tiny screw-on chip, only usable as a foot. |
+| Macro | A big hold with no single use or grip: it can be held in several ways and places, so it's ambiguous. Usually fibreglass. It's a hold, not a volume. |
+| Jib | A small hold, generally with no grip surface, used by pushing against it with body position (usually as a foot). Includes tiny screw-on chips. |
 | Volume | A large shape bolted to the wall, with other holds bolted onto it. Not gripped as a hold itself. |
 | Other | Anything that isn't one of the types above (e.g. a feature with no clear grip type). |
 | ? (failed) | Classification failed, even after a retry (rare, e.g. an API outage). No type is shown. |

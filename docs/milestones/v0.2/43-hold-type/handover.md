@@ -8,7 +8,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 |---|---|---|
 | 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
 | 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ✅ Done 2026-12-10 (11 walls, 332 typed holds; pass 2 dropped. Type: Sonnet crops 36.7%, Haiku crops 33.1%, Haiku sheets 33.1%. Facing exact: 47.4% / 37.1% / 38.6%; see newest entry) |
-| 3 | Labelling plan: type definitions (jib, macro), as-mounted and facing rules, crop format, automatic vs human labels, sources and licences | ☐ To do |
+| 3 | Labelling plan: type definitions (jib, macro), as-mounted and facing rules, crop format, automatic vs human labels, sources and licences | ✅ Done 2026-12-10 (full suite passes; reviewer concerns and 3 questions open, see newest entry) |
 | 4 | Dataset and corrected labels: merge field captures, CVAT and licensed public data into `backend/datasets/`; automatic labels; human corrects uncertain and rare types | ☐ To do |
 | 5 | Train the classifier (type and facing): DINOv2 + heads vs YOLO-cls, scored leave-one-wall-out | ☐ To do |
 | 6 | Local classifier in the backend, behind the same interface as Haiku | ☐ To do |
@@ -16,6 +16,11 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 8 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
+- **ASK FIRST at the start of the next session (2026-12-11), before `/start-slice 4`:** the three questions and the reviewer fixes in the newest entry (Slice 3):
+  1. Jib, pinch and macro facing: the labels (mostly a direction) or the Facing table ("none")?
+  2. CVAT defaults (Jug, Upward): `flagged` for a sample check in slice 4, instead of `exact`?
+  3. Wording: macro = big with several usable grips; other = no usable grip type; jib without "usually as a foot"?
+  4. OK to make reviewer fixes 3, 4, 6, 7, 8 and 9?
 0. ~~**Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.~~ Done 2026-12-10; pass 2 dropped (spec Decisions → "Slice 2 labelling"). 174346 and 174447 were left unlabelled.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
 2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
@@ -54,6 +59,63 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-10 · Slice 3: labelling plan, datasets, definitions
+
+**Status:** Complete, with reviewer concerns open (below). Full suite passes. Next: the human answers the questions, then `/checkpoint`, then `/start-slice 4` (fixes the human approves go first).
+
+**What changed** (since `beba107`)
+- `docs/hold_types.md` and `backend/wall_analysis/hold_type_defs.py` (word for word, so the Haiku and coaching prompts change too):
+  - jib: small, generally no grip surface, pushed against with body position;
+  - macro: no single use or grip, ambiguous, also big;
+  - crimp / rail: a short edge is a crimp; a long one you can move along is a rail ("Covers edges" removed).
+- `backend/accuracy_checks/eval_hold_type.py`:
+  - pass 2 removed (`LABEL_FILES` → `LABEL_FILE`, the truth2 branch and its prints);
+  - `RESHOTS = ("173256", "173344")` skipped;
+  - "N labelled captures" counts only captures with a typed hold.
+- `backend/field_captures/2026-11-18_173256_39de9e4b/hold_types.json` deleted (duplicate wall's labels). 173344's untracked file deleted too.
+- `spec.md`:
+  - contract "slice 3, label mapping": every source class → our type (exact / flagged / dropped), plus the fine and coarse facing scales;
+  - Decisions → "Slice 3 labelling plan" (approach A; footholds and Other dropped after a 40-crop sample per source; label sources; human-only test sets; classifier inputs; grip surfaces out of #43);
+  - stale pass-2 text struck (contract line 228, Reference data, slice 2 done-when, "Double labelling").
+- Earlier today, already committed in `beba107`: `backend/datasets/` (sources and licences in its README), `.gitignore` (labels tracked, images local), the slice order 3–8.
+
+**Results**
+- Tests: `uv run python -m pytest` → 1322 passed, 28 skipped, 1 xfailed, 0 failed. Touched files: `test_hold_type.py` passed with `-x`; the five hold-type / worker files → 644 passed.
+- No new tests: the existing doc-vs-code definition tests cover the definitions, and no eval tests depend on pass 2.
+- The eval re-scores the slice 2 baseline unchanged: 11 labelled captures, 332 holds, 33.1% type, 38.6% facing.
+- Haiku sheets with the new definitions (`--out %TEMP%/eval_hold_type_slice3`): type 29.5% (was 33.1%), facing exact 38.2% (38.6%), jib 0/24, macro 0/10, crimp 1/42; turned 17.1% vs other 31.0%; p90 3.7 s, 0.13p per photo. Run-to-run agreement with the baseline run is only 64%, so the drop is mostly noise. Clearer words don't fix Haiku, because it can't see size. This supports the classifier.
+- Foothold check (contact sheets of 40 random crops per source, kept in the session scratchpad only): Maine "Foothold" is about half jib-like; capstone "foot" is mostly small crimps and edges; ClinbingHoldType "Foothold" and "Other" are mid-size holds, volumes and macros. So all are dropped.
+- Done-when: definitions, doc and prompt match ✅; the mapping is recorded ✅; slice 4's scope is set ✅; labels consistent: the human's existing labels already follow these meanings (not re-checked hold by hold).
+
+**Decisions** (recorded in spec: yes): see "Slice 3 labelling plan" and the "slice 3, label mapping" contract.
+
+**Questions for the human**
+- **Jib / pinch / macro facing** (reviewer 1): the Facing table says jibs, most pinches and macros are `none`, but your labels give most of them a direction (jib: 16 of 22 have one, mostly `up`; pinch 13 of 15; macro 8 of 9). Which is right: your labels (then the "None" row changes, and so does the prompt) or the table (then those holds get relabelled)?
+- **CVAT defaults** (reviewer 2): CVAT's defaults are `Grip-Type = Jug` and `Orientation = Upward`, and a hold left at the default looks the same as one you set. 638 of 641 jibs and all 174 volumes are `Upward`. Should CVAT `Upward` (and CVAT `Jug`) be `flagged` (a sample checked in slice 4) instead of `exact`?
+- **Macro vs Other, and "usually as a foot" in jib** (reviewer 5): macro (ambiguous, no single grip) now overlaps Other (no clear grip type), and jib's "usually as a foot" describes the route's use, which the As-mounted rule says doesn't change the type. Suggested wording: macro = big with several usable grips; other = no usable grip type; jib without "usually as a foot".
+- 173154: 25 typed holds still have no facing. Label them for the field-capture test set? (About 5 minutes.)
+- 174346 and 174447 (198 holds) are still unlabelled. Optional: more test data.
+
+**Known issues / context for the next session**
+- **Reviewer concerns** (not fixed; need the human's OK; 1, 2 and 5 are the questions above):
+  3. CVAT `Wrapped (Gaston)` → `none` contradicts the Facing table (a gaston is left/right → coarse `side`). 2 holds. Map it to `side`.
+  4. The mapping table misses each Roboflow COCO file's category 0 (`climbing-holds-Eg3x`, `climbing-holds`, Maine's duplicate `Hand-holds`). Add "category 0 → dropped" and "an unlisted name is an error".
+  6. `RESHOTS` uses a substring match (`"173256" in f.name`), so it could drop a future capture taken at the same time of day. Use the full folder names, and print what's skipped.
+  7. The labeller still lists the re-shots (opening one re-creates its `hold_types.json`) and still offers pass 2; the spec's "slice 2, labelling" contract doesn't say this goes in slice 4. Add that note, and skip the re-shots in the labeller too.
+  8. The mapping contract should say the re-shots are excluded (same wall as 173154) and `training_8` = `training_17`, so leave-one-wall-out doesn't leak.
+  9. Minor: a capture with only flagged holds isn't counted as labelled; the docstring's "# every capture" is now wrong; spec Decisions lines with the old macro and crimp wording aren't marked superseded.
+- **Slice 4 starts from:**
+  - the CVAT set (`backend/datasets/cvat/`: 53 images, `annotations.xml` with 3,289 typed holds);
+  - the 4 public sets (`roboflow-*`; licences in the README);
+  - the field captures.
+
+  Build: the merge script (one record per hold: image, box, source, licence, label, label source), de-duplication (training_8 = training_17), the mapping contract, relative size per photo, and the labelling tool rebuilt to open any source with pass 2 removed. Then a quick first classifier pre-fills the flagged and unsure holds (Edge → rail, CVAT "Side" → left/right) for the human to correct.
+- The Kaggle set (CC BY-SA 4.0) isn't downloaded; it needs a browser login. It's optional.
+- Haiku's answers are cached in `%TEMP%`: `eval_hold_type` (baseline), `eval_hold_type_slice3`, `eval_hold_type_haiku-crops`, `eval_hold_type_sonnet-crops`.
+- Held-doc notes for slice 8: `testing.md` should list the facing / turned scoring; `decisions.md` should cover detector-then-classifier, the dataset sources and licences, and the labelling plan.
+
+**Human:** Reviewed: <yes/no> · Notes:
 
 ### 2026-12-10 · Slice 2: labels, baseline, facing and turned scoring
 

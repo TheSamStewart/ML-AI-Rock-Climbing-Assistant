@@ -21,8 +21,7 @@ Slice 2 adds:
 - Accuracy against the human's labels (field_captures/<capture>/hold_types.json,
   written with accuracy_checks.label_hold_types), printed after every run, or
   on saved answers with --score-only (no API calls). See hold_type_metrics.py.
-  If blind second labels exist (hold_types_2.json), it also prints the human's
-  agreement with themselves and the model against the blind labels.
+  Also the facing score and the type accuracy on holds the human ticked turned.
 - --config, to score other set-ups on the same labels (spec AC 3):
     haiku-sheets  production: classify() with contact sheets (the default)
     haiku-crops   Haiku, one 400 px crop per hold, 15 holds per call
@@ -59,7 +58,10 @@ from wall_analysis import hold_type
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURES = ROOT / "backend" / "field_captures"
-LABEL_FILES = {1: "hold_types.json", 2: "hold_types_2.json"}
+LABEL_FILE = "hold_types.json"
+#Re-shots of 173154's wall (spec Decisions, "Duplicates are labelled once"):
+#left out so the same holds aren't classified and scored twice.
+RESHOTS = ("173256", "173344")
 
 #Set-ups scored on the same labels (spec AC 3). "sheets" is production's
 #classify(); "crops" sends each hold as its own bigger image.
@@ -330,10 +332,9 @@ def _types(pred: dict[int, dict]) -> dict[int, str | None]:
 
 
 def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
-    """Scores the saved answers in `out` against the human's labels (pass 1,
-    and the blind pass 2 where it exists) and prints the tables."""
+    """Scores the saved answers in `out` against the human's labels and
+    prints the tables."""
     truth1: dict[tuple[str, int], tuple] = {}
-    truth2: dict[tuple[str, int], tuple] = {}
     pred: dict[tuple[str, int], dict] = {}
     facing_truth: dict[tuple[str, int], str] = {}
     facing_pred: dict[tuple[str, int], str | None] = {}
@@ -352,20 +353,16 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
             if prev:
                 other.update({(folder.name, i): p["type"]
                               for i, p in metrics.predictions_from_result(prev).items()})
-        file1 = _read_json(folder / LABEL_FILES[1])
+        file1 = _read_json(folder / LABEL_FILE)
         if file1:
-            labelled += 1
             t, f = metrics.truth_from_labels(file1)
+            labelled += bool(t)  #the labeller writes a file as soon as a capture is opened
             truth1.update({(folder.name, i): v for i, v in t.items()})
             flags.update(f)
             facings, turned_ids = metrics.orientation_from_labels(file1)
             facing_truth.update({(folder.name, i): v for i, v in facings.items()})
             turned.update((folder.name, i) for i in turned_ids)
             prefill1.update({(folder.name, int(k)): h.get("prefill") for k, h in file1["holds"].items()})
-        file2 = _read_json(folder / LABEL_FILES[2])
-        if file2:
-            t, _ = metrics.truth_from_labels(file2)
-            truth2.update({(folder.name, i): v for i, v in t.items()})
 
     print(f"\n=== accuracy ({out}) ===")
     if not truth1:
@@ -381,18 +378,6 @@ def report(folders: list[Path], out: Path, compare: Path | None = None) -> None:
         on_rest = metrics.score({k: v for k, v in truth1.items() if k not in turned}, pred)
         print(f"type accuracy on holds you ticked turned: {metrics.pct(on_turned['accuracy'])} of {on_turned['n']} | "
               f"on the other holds: {metrics.pct(on_rest['accuracy'])} of {on_rest['n']}")
-    if truth2:
-        print(metrics.format_score(metrics.score(truth2, pred), "vs your blind labels (pass 2)"))
-        own = metrics.agreement({k: v[0] for k, v in truth1.items()}, {k: v[0] for k, v in truth2.items()})
-        if own["n"]:
-            print(f"your pass 1 vs blind pass 2: {own['rate']:.1%} the same on {own['n']} holds "
-                  "(the most accuracy the labels can show)")
-            same_holds = {k: v for k, v in pred.items() if k in truth2 and k in truth1}
-            a1 = metrics.score({k: truth1[k] for k in same_holds}, same_holds)["accuracy"]
-            a2 = metrics.score({k: truth2[k] for k in same_holds}, same_holds)["accuracy"]
-            if a1 is not None and a2 is not None:
-                print(f"on those captures the model scores {a1:.1%} vs pass 1 and {a2:.1%} vs blind pass 2 "
-                      "(a big gap means the pre-fill swayed pass 1)")
     if compare:
         agree = metrics.agreement(_types(pred), other)
         if agree["n"]:
@@ -417,7 +402,8 @@ def main() -> None:
         args.out = Path(tempfile.gettempdir()) / name
     folders = sorted(
         f for f in CAPTURES.iterdir()
-        if (f / "capture.json").exists() and (not args.only or any(o in f.name for o in args.only))
+        if (f / "capture.json").exists() and not any(r in f.name for r in RESHOTS)
+        and (not args.only or any(o in f.name for o in args.only))
     )
     if not args.score_only:
         _load_env_key()
