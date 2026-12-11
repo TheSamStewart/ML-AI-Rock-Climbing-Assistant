@@ -1,8 +1,9 @@
-"""DEV ONLY - the merged hold dataset (#43, slice 4a): every source's typed
-holds in one format, for training and scoring the local classifier.
+"""DEV ONLY - the merged hold dataset (#43, slices 4a-4b): every source's typed
+holds in one format, with the human's grid review applied, for training and
+scoring the local classifier.
 
-Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 4a" and
-"Contracts: slice 3, label mapping". Sources and licences: datasets/README.md.
+Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 4b", "slice 4a"
+and "slice 3, label mapping". Sources and licences: datasets/README.md.
 Run from backend/:
     uv run python -m training.hold_dataset
 """
@@ -23,8 +24,12 @@ BACKEND = Path(__file__).resolve().parents[1]
 DATASETS = BACKEND / "datasets"
 CAPTURES = BACKEND / "field_captures"
 OUT = DATASETS / "merged" / "holds.jsonl"
+#The human's grid flags and corrections (training.review_grid), tracked in git.
+REVIEW = DATASETS / "review" / "review.json"
+#The detector's boxes on the CVAT photos, tracked so the build runs without best.pt.
+CVAT_DETECTIONS = DATASETS / "cvat" / "detections.json"
 
-#Earlier sources win when the same photo is in two (see _near_duplicate).
+#Earlier sources win when the same photo is in two (see duplicate_groups).
 SOURCES = ("field", "cvat", "maine", "patrick", "capstone", "clinbing")
 ROBOFLOW_DIRS = {
     "maine": "roboflow-rock-climbing",
@@ -113,6 +118,81 @@ def square_crop_box(box, width: int, height: int, pad: float = 0.15) -> list[int
 _RF_SUFFIX = re.compile(r"\.rf\.[0-9a-f]+\.[^.]+$")
 
 
+#ImageNet's mean colour (0-255): padding that normalises to zero for DINOv2.
+FILL = (124, 116, 104)
+
+
+def square_crop(im: Image.Image, box, size: int, pad: float = 0.15) -> Image.Image:
+    """The hold's square crop (square_crop_box) at size x size. Where the photo
+    edge clips the square, the rest is padded with FILL, not stretched, so
+    the hold keeps its shape."""
+    crop = im.crop(square_crop_box(box, *im.size, pad))
+    return ImageOps.pad(crop, (size, size), method=Image.Resampling.BICUBIC, color=FILL)
+
+
+def box_key(image: str, box) -> str:
+    """"image#x0,y0,x1,y1": names a crop by its content, so a re-exported or
+    re-ordered annotation file can't swap two holds' labels or embeddings."""
+    return f"{image}#" + ",".join(f"{v:.1f}" for v in box)
+
+
+def match_detector_classes(boxes, det_boxes, det_classes, min_iou: float = 0.5) -> list[str]:
+    """Each box takes the class of the detection it overlaps most (box IoU),
+    or HOLD when none reaches min_iou: the detector found no volume there."""
+    if not len(boxes):
+        return []
+    if not len(det_boxes):
+        return ["HOLD"] * len(boxes)
+    a = np.asarray(boxes, dtype=float)[:, None, :]
+    b = np.asarray(det_boxes, dtype=float)[None, :, :]
+    #Intersection over union of every (box, detection) pair: (n, m).
+    iw = np.clip(np.minimum(a[..., 2], b[..., 2]) - np.maximum(a[..., 0], b[..., 0]), 0, None)
+    ih = np.clip(np.minimum(a[..., 3], b[..., 3]) - np.maximum(a[..., 1], b[..., 1]), 0, None)
+    inter = iw * ih
+    area = lambda x: (x[..., 2] - x[..., 0]) * (x[..., 3] - x[..., 1])
+    iou = inter / (area(a) + area(b) - inter)
+    best = iou.argmax(1)
+    return [det_classes[j] if iou[i, j] >= min_iou else "HOLD" for i, j in enumerate(best)]
+
+
+def duplicate_groups(groups: list[str], thumbs: np.ndarray, kept: np.ndarray) -> set[str]:
+    """Groups with any photo matching an earlier source's photo (`kept`): the
+    whole group goes, since its other photos are augmented copies of it."""
+    if not len(kept) or not len(groups):
+        return set()
+    hit = (thumbs @ kept.T).max(1) >= DUPLICATE_CORRELATION
+    return {g for g, h in zip(groups, hit) if h}
+
+
+def open_flags(review: dict, rid: str) -> list[str]:
+    """A hold's flags still to act on: a type flag is closed by a type
+    correction, a direction flag by a facing one; an outline flag stays until
+    the outline is fixed in CVAT (which changes the hold's id)."""
+    c = review.get("corrections", {}).get(rid, {})
+    closed = {"type"} if "type" in c else set()
+    closed |= {"direction"} if c.get("facing") is not None else set()
+    return [f for f in review.get("flags", {}).get(rid, []) if f not in closed]
+
+
+def apply_review(records: list[dict], review: dict) -> list[dict]:
+    """The human's grid review on the records. A correction's type replaces
+    the label and makes it a human one ("not_a_hold" drops the record); its
+    facing (None = unknown) replaces the coarse facing. `flags` is open_flags."""
+    seen = set(review.get("seen", []))
+    out = []
+    for r in records:
+        c = review.get("corrections", {}).get(r["id"], {})
+        if c.get("type") == "not_a_hold":
+            continue
+        r = {**r, "reviewed": r["id"] in seen or bool(c), "flags": open_flags(review, r["id"])}
+        if "type" in c:
+            r.update(type=c["type"], type2=None, label_source="human")
+        if "facing" in c:
+            r.update(facing_coarse=c["facing"], facing_ok=True)
+        out.append(r)
+    return out
+
+
 def roboflow_stem(filename: str) -> str:
     """The original image's name before Roboflow's ".rf.<hash>" suffix, so an
     image's augmented copies (rotated, flipped) share one group."""
@@ -129,9 +209,9 @@ def group_folds(groups: list[str], k: int) -> list[int]:
 
 # ------------------------------------------------------------------ sources
 # Each yields photos: {"image": Path, "group": str, "holds": [hold]}, where a
-# hold is {"box", "status", "type", "type2", "facing", "detector_class"}, plus
-# "key" for field captures: the detection id, used in the record id so the
-# eval can match the human's labels and Haiku's answers.
+# hold is {"box", "status", "type", "type2", "facing", "detector_class",
+# "occluded"}, plus "key" for field captures: the detection id, used in the
+# record id so the eval can match the human's labels and Haiku's answers.
 
 def _open(path: Path) -> Image.Image:
     #Every source's boxes are in the EXIF-upright frame (checked 2026-12-11).
@@ -163,16 +243,33 @@ def _field_photos():
             holds.append({"box": _poly_box([(p["x"] * w, p["y"] * h) for p in d["polygon"]]),
                           "status": status,
                           "type": lab.get("type"), "type2": lab.get("type2"),
-                          "facing": lab.get("facing"), "detector_class": d["class_name"], "key": d["id"]})
+                          "facing": lab.get("facing"), "detector_class": d["class_name"], "occluded": None,
+                          "key": d["id"]})
         if any(x["type"] for x in holds):
             yield {"image": image, "group": folder.name, "holds": holds}
 
 
+def _cvat_detections(names: list[str]) -> dict[str, list[dict]]:
+    """The detector's boxes per CVAT photo, in pixels of the upright photo:
+    read from CVAT_DETECTIONS, or found with best.pt and saved there."""
+    if CVAT_DETECTIONS.exists():
+        return json.loads(CVAT_DETECTIONS.read_text(encoding="utf-8"))
+    from wall_analysis.detection import run_detection
+    found = {}
+    for name in names:
+        with _open(DATASETS / "cvat" / "images" / name) as im:
+            w, h = im.size
+            found[name] = [{"box": [round(v, 1) for v in _poly_box([(p["x"] * w, p["y"] * h) for p in d["polygon"]])],
+                            "class": d["class_name"]} for d in run_detection(im.convert("RGB"))]
+    CVAT_DETECTIONS.write_text(json.dumps(found, indent=0), encoding="utf-8")
+    return found
+
+
 def _cvat_photos():
     root = ET.parse(DATASETS / "cvat" / "annotations.xml").getroot()
-    for im in root.iter("image"):
-        if im.get("name") in CVAT_DUPLICATES:
-            continue
+    images = [im for im in root.iter("image") if im.get("name") not in CVAT_DUPLICATES]
+    detections = _cvat_detections([im.get("name") for im in images])
+    for im in images:
         holds = []
         for shape in im.findall("polygon"):
             attrs = {a.get("name"): a.text for a in shape.findall("attribute")}
@@ -184,7 +281,11 @@ def _cvat_photos():
             points = [tuple(map(float, p.split(","))) for p in shape.get("points").split(";")]
             holds.append({"box": _poly_box(points), "status": status, "type": our, "type2": None,
                           "facing": cvat_facing(attrs.get("Orientation"), our) if our else None,
-                          "detector_class": "VOLUME" if label == "Volume" else "HOLD"})
+                          "occluded": shape.get("occluded") == "1"})
+        det = detections[im.get("name")]
+        classes = match_detector_classes([x["box"] for x in holds], [d["box"] for d in det], [d["class"] for d in det])
+        for x, c in zip(holds, classes):
+            x["detector_class"] = c
         yield {"image": DATASETS / "cvat" / "images" / im.get("name"), "group": im.get("name"), "holds": holds}
 
 
@@ -200,7 +301,7 @@ def _coco_photos(source: str):
             if status != "not_a_hold" and w > 0 and h > 0:
                 by_image.setdefault(a["image_id"], []).append(
                     {"box": [x, y, x + w, y + h], "status": status, "type": our, "type2": None,
-                     "facing": None, "detector_class": "HOLD"})
+                     "facing": None, "detector_class": "HOLD", "occluded": None})
         for im in coco["images"]:
             if im["id"] in by_image:
                 yield {"image": base / split / im["file_name"], "group": f"{source}/{roboflow_stem(im['file_name'])}",
@@ -216,11 +317,11 @@ def _folder_photos(source: str):
             if status in ("not_a_hold", "dropped_hold"):
                 continue
             for path in sorted(class_dir.iterdir()):
-                with Image.open(path) as im:
+                with _open(path) as im:
                     w, h = im.size
                 yield {"image": path, "group": f"{source}/{roboflow_stem(path.name)}",
                        "holds": [{"box": [0, 0, w, h], "status": status, "type": our, "type2": None,
-                                  "facing": None, "detector_class": "HOLD"}]}
+                                  "facing": None, "detector_class": "HOLD", "occluded": None}]}
 
 
 def _photos(source: str):
@@ -234,9 +335,11 @@ def _photos(source: str):
 def _thumbnail(path: Path) -> np.ndarray:
     """32x32 greyscale, zero mean, unit length, so a dot product of two is their
     correlation. Survives resizing, stretching and recompression."""
-    with _open(path) as im:
-        im.draft("L", (128, 128))
-        a = np.asarray(im.convert("L").resize((32, 32), Image.Resampling.BOX), dtype=float).ravel()
+    with Image.open(path) as raw:
+        #draft (a fast JPEG downscale) only works before any other operation.
+        raw.draft("L", (128, 128))
+        im = ImageOps.exif_transpose(raw)
+        a = np.asarray(im.convert("L").resize((32, 32), Image.Resampling.BOX), dtype=np.float32).ravel()
     a -= a.mean()
     return a / (np.linalg.norm(a) or 1.0)
 
@@ -247,35 +350,35 @@ def _thumbnail(path: Path) -> np.ndarray:
 DUPLICATE_CORRELATION = 0.97
 
 
-def _near_duplicate(t: np.ndarray, kept: np.ndarray) -> bool:
-    """`kept` is (n, 1024) thumbnails from earlier sources."""
-    return bool(len(kept)) and bool((kept @ t).max() >= DUPLICATE_CORRELATION)
-
-
 def build() -> list[dict]:
     records: list[dict] = []
-    kept_thumbs = np.zeros((0, 1024))
+    kept_thumbs = np.zeros((0, 1024), dtype=np.float32)
     for source in SOURCES:
-        source_thumbs: list[np.ndarray] = []
+        photos = list(_photos(source))
+        thumbs = np.stack([_thumbnail(p["image"]) for p in photos]).astype(np.float32)
+        dropped = duplicate_groups([p["group"] for p in photos], thumbs, kept_thumbs)
         kept, left_out = Counter(), Counter()
-        for photo in _photos(source):
-            t = _thumbnail(photo["image"])
-            if _near_duplicate(t, kept_thumbs):
+        for photo in photos:
+            if photo["group"] in dropped:
                 left_out.update(x["type"] for x in photo["holds"] if x["type"])
                 continue
-            source_thumbs.append(t)
             holds = [x for x in photo["holds"] if x["status"] != "not_a_hold"]
             sizes = [None] * len(holds) if source == "clinbing" else relative_sizes([x["box"] for x in holds])
             image = photo["image"].relative_to(BACKEND).as_posix()
-            for n, (x, size) in enumerate(zip(holds, sizes)):
-                if x["status"] not in ("exact", "flagged"):
+            ids = set()
+            for x, size in zip(holds, sizes):
+                box = [round(v, 1) for v in x["box"]]
+                rid = f"{image}#{x['key']}" if "key" in x else box_key(image, box)
+                #Two outlines with the same box in one photo are one hold, kept once.
+                if x["status"] not in ("exact", "flagged") or rid in ids:
                     continue
+                ids.add(rid)
                 facing = x["facing"]
                 records.append({
-                    "id": f"{image}#{x.get('key', n)}",
+                    "id": rid,
                     "source": source,
                     "image": image,
-                    "box": [round(v, 1) for v in x["box"]],
+                    "box": box,
                     "group": photo["group"],
                     "licence": LICENCES[source],
                     "type": x["type"],
@@ -286,16 +389,17 @@ def build() -> list[dict]:
                     "label_source": ("flagged" if x["status"] == "flagged"
                                      else "human" if source in ("field", "cvat") else "mapped"),
                     "detector_class": x["detector_class"],
+                    "occluded": x["occluded"],
                     "rel_size": None if size is None else round(size, 4),
                 })
                 kept[x["type"]] += 1
         #Cross-source only: within a source, a photo's augmented copies are
         #kept and share a group instead.
-        if source_thumbs:
-            kept_thumbs = np.vstack([kept_thumbs, *source_thumbs])
+        kept_thumbs = np.vstack([kept_thumbs, thumbs[[p["group"] not in dropped for p in photos]]])
         print(f"{source:9s} kept {sum(kept.values()):6d} {dict(sorted(kept.items()))}"
               + (f"\n          left out as duplicates of an earlier source: {dict(left_out)}" if left_out else ""))
-    return records
+    review = json.loads(REVIEW.read_text(encoding="utf-8")) if REVIEW.exists() else {}
+    return apply_review(records, review)
 
 
 def main() -> None:

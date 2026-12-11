@@ -852,7 +852,7 @@
    "facing": null,
    "turned": false,
    "flag": null,
-   "prefill": "other"
+   "prefill": null
   },
   "106": {
    "type": null,
@@ -916,7 +916,7 @@
    "facing": null,
    "turned": false,
    "flag": null,
-   "prefill": "other"
+   "prefill": null
   },
   "114": {
    "type": null,

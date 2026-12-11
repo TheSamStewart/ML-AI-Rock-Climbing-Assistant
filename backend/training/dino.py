@@ -1,11 +1,12 @@
-"""DEV ONLY - the first local hold classifier (#43, slice 4a): DINOv2 ViT-S/14
+"""DEV ONLY - the first local hold classifier (#43, slices 4a-4b): DINOv2 ViT-S/14
 embeds each hold's crop, and a linear layer predicts type and coarse facing.
 
-v1 trains on the CVAT human labels only. It's scored on CVAT (5 folds by
-photo) and on the labelled field captures next to Haiku, then pre-labels every
-record in datasets/merged/holds.jsonl for the human's review.
+v1 trains on the CVAT human labels only, leaving out holds the human flagged
+and hasn't corrected yet. It's scored on CVAT (5 folds by photo) and on the
+labelled field captures next to Haiku, then pre-labels every record in
+datasets/merged/holds.jsonl for the human's review.
 
-Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 4a".
+Contract: docs/milestones/v0.2/43-hold-type/spec.md, "Contracts: slice 4b".
 Run from backend/ after training.hold_dataset:
     uv run python -m training.dino
 """
@@ -17,19 +18,23 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
 
 from accuracy_checks import hold_type_metrics as metrics
-from training.hold_dataset import BACKEND, CAPTURES, DATASETS, OUT, _open, coarse_facing, group_folds, square_crop_box
+from training.hold_dataset import BACKEND, CAPTURES, DATASETS, OUT, _open, box_key, coarse_facing, group_folds, square_crop
 from wall_analysis.hold_type_defs import HOLD_TYPES
 
 MODEL = "dinov2_vits14"
-EMBEDDINGS = DATASETS / "merged" / f"embeddings_{MODEL}.npz"
+SIZE = 224   #DINOv2's training resolution; a multiple of its 14 px patch
+#Keyed by crop (image and box); the name carries the crop settings ("sq" =
+#square_crop, padded to square), so changing them starts a new cache.
+EMBEDDINGS = DATASETS / "merged" / f"embeddings_{MODEL}_sq{SIZE}.npz"
 PRELABELS = DATASETS / "merged" / "prelabels_v1.jsonl"
 WEIGHTS = BACKEND / "models" / "hold_head_v1.pt"
 HAIKU = Path(tempfile.gettempdir()) / "eval_hold_type"
 COARSE = ("up", "side", "down", "none")
-SIZE = 224   #DINOv2's training resolution; a multiple of its 14 px patch
+#Types whose facing is trained and scored: jib facings are unreliable to read,
+#macro and volume are always none, and a pinch has an axis instead.
+NO_FACING = ("jib", "macro", "volume", "pinch")
 #ImageNet statistics, which DINOv2 was trained with.
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
@@ -40,15 +45,16 @@ def load_records() -> list[dict]:
 
 
 def embed(records: list[dict]) -> np.ndarray:
-    """(n, 384) DINOv2 CLS embeddings, cached by record id; each image is opened once."""
+    """(n, 384) DINOv2 CLS embeddings, cached by crop; each image is opened once."""
     cache = dict(np.load(EMBEDDINGS)) if EMBEDDINGS.exists() else {}
     cached = {i: v for i, v in zip(cache.get("ids", []), cache.get("emb", []))}
-    todo = [r for r in records if r["id"] not in cached]
+    keys = [box_key(r["image"], r["box"]) for r in records]
+    todo = [(k, r) for k, r in zip(keys, records) if k not in cached]
     if todo:
         model = torch.hub.load("facebookresearch/dinov2", MODEL).eval()
-        by_image: dict[str, list[dict]] = {}
-        for r in todo:
-            by_image.setdefault(r["image"], []).append(r)
+        by_image: dict[str, list[tuple[str, dict]]] = {}
+        for k, r in todo:
+            by_image.setdefault(r["image"], []).append((k, r))
         batch_ids, batch = [], []
 
         def flush():
@@ -61,11 +67,11 @@ def embed(records: list[dict]) -> np.ndarray:
         for n, (image, recs) in enumerate(by_image.items()):
             with _open(BACKEND / image) as im:
                 im = im.convert("RGB")
-                for r in recs:
-                    crop = im.crop(square_crop_box(r["box"], *im.size)).resize((SIZE, SIZE), Image.Resampling.BICUBIC)
+                for k, r in recs:
+                    crop = square_crop(im, r["box"], SIZE)
                     x = torch.from_numpy(np.asarray(crop, dtype=np.float32) / 255).permute(2, 0, 1)
                     batch.append((x - MEAN) / STD)
-                    batch_ids.append(r["id"])
+                    batch_ids.append(k)
                     if len(batch) == 64:
                         flush()
             if n % 200 == 0:
@@ -74,7 +80,7 @@ def embed(records: list[dict]) -> np.ndarray:
             flush()
         ids = list(cached)
         np.savez(EMBEDDINGS, ids=np.array(ids), emb=np.stack([cached[i] for i in ids]))
-    return np.stack([cached[r["id"]] for r in records])
+    return np.stack([cached[k] for k in keys])
 
 
 def features(records: list[dict], emb: np.ndarray) -> np.ndarray:
@@ -85,10 +91,14 @@ def features(records: list[dict], emb: np.ndarray) -> np.ndarray:
     return np.hstack([emb, size[:, None], volume[:, None]]).astype(np.float32)
 
 
-def train_linear(x: np.ndarray, y: np.ndarray, n_classes: int, steps: int = 300) -> dict:
+def train_linear(x: np.ndarray, y: np.ndarray, n_classes: int, steps: int = 300, seed: int = 0) -> dict:
     """Softmax regression on standardised features, each class weighted by
-    1 / its count so rare types count as much as jugs. Full batch, Adam."""
-    mean, std = x.mean(0), x.std(0) + 1e-6
+    1 / its count so rare types count as much as jugs. Full batch, Adam;
+    seeded, so a run repeats exactly."""
+    torch.manual_seed(seed)
+    mean, std = x.mean(0), x.std(0)
+    #A feature that never varies in training is left unscaled, not divided by ~0.
+    std = np.where(std > 0, std, 1.0).astype(x.dtype)
     xt = torch.from_numpy((x - mean) / std)
     yt = torch.from_numpy(y).long()
     counts = np.bincount(y, minlength=n_classes)
@@ -108,26 +118,47 @@ def predict(head: dict, x: np.ndarray) -> np.ndarray:
         return torch.softmax(head["layer"](torch.from_numpy((x - head["mean"]) / head["std"])), 1).numpy()
 
 
-def _apply_rules(types: list[str], facings: list[str | None]) -> list[str | None]:
+def apply_rules(types: list[str], facings: list[str | None]) -> list[str | None]:
     """Facing rules by type: macro and volume are none; v1 can't give a pinch's axis."""
     return ["none" if t in ("macro", "volume") else None if t == "pinch" else f for t, f in zip(types, facings)]
 
 
+def facing_mask(types: list[str], facings: list[str | None]) -> np.ndarray:
+    """Which holds the facing head trains on: a coarse facing, on a type whose facing is scored."""
+    return np.array([t not in NO_FACING and f in COARSE for t, f in zip(types, facings)], dtype=bool)
+
+
 def fit(x: np.ndarray, types: list[str], facings: list[str | None]) -> tuple[dict, dict]:
     y_type = np.array([HOLD_TYPES.index(t) for t in types])
-    has_facing = np.array([f in COARSE for f in facings])
-    y_facing = np.array([COARSE.index(f) for f in facings if f in COARSE])
+    keep = facing_mask(types, facings)
+    y_facing = np.array([COARSE.index(f) for f, k in zip(facings, keep) if k])
     return (train_linear(x, y_type, len(HOLD_TYPES)),
-            train_linear(x[has_facing], y_facing, len(COARSE)))
+            train_linear(x[keep], y_facing, len(COARSE)))
 
 
 def run(heads: tuple[dict, dict], x: np.ndarray) -> list[dict]:
+    """Type and coarse facing per row. facing_p is None where a rule, not the
+    head, set the facing."""
     pt, pf = predict(heads[0], x), predict(heads[1], x)
     types = [HOLD_TYPES[i] for i in pt.argmax(1)]
-    facings = _apply_rules(types, [COARSE[i] for i in pf.argmax(1)])
+    facings = apply_rules(types, [COARSE[i] for i in pf.argmax(1)])
     return [{"type": t, "type_p": round(float(a.max()), 3), "facing_coarse": f,
-             "facing_p": round(float(b.max()), 3) if f is not None else None}
+             "facing_p": None if t in ("macro", "volume", "pinch") else round(float(b.max()), 3)}
             for t, f, a, b in zip(types, facings, pt, pf)]
+
+
+def out_of_fold(x: np.ndarray, types: list[str], facings: list[str | None], groups: list[str],
+                k: int = 5) -> list[dict]:
+    """run() for every row, each from heads trained on the other k-1 folds
+    (folds by group), so no row is predicted by a model that saw its photo."""
+    folds = np.array(group_folds(groups, k))
+    out: list[dict] = [{}] * len(types)
+    for f in range(k):
+        test, train = np.flatnonzero(folds == f), np.flatnonzero(folds != f)
+        heads = fit(x[train], [types[i] for i in train], [facings[i] for i in train])
+        for i, p in zip(test, run(heads, x[test])):
+            out[i] = p
+    return out
 
 
 def _field_truth() -> tuple[dict, dict]:
@@ -160,26 +191,25 @@ def main() -> None:
     records = load_records()
     print(f"embedding {len(records)} crops with {MODEL} (cached in {EMBEDDINGS.name})")
     x = features(records, embed(records))
-    train = [i for i, r in enumerate(records) if r["source"] == "cvat" and r["label_source"] == "human"]
+    #CVAT human labels, less holds flagged wrong type or outline and not yet corrected.
+    train = [i for i, r in enumerate(records) if r["source"] == "cvat" and r["label_source"] == "human"
+             and not {"type", "outline"} & set(r["flags"])]
     tr = [records[i] for i in train]
+    types = [r["type"] for r in tr]
+    facings = [None if "direction" in r["flags"] else r["facing_coarse"] for r in tr]
+    counts = {f: sum(1 for g, k in zip(facings, facing_mask(types, facings)) if k and g == f) for f in COARSE}
+    print(f"training on {len(tr)} CVAT holds; facing examples {counts}")
 
     #CVAT, 5 folds by photo: each photo is predicted by a model that never saw it.
-    folds = group_folds([r["group"] for r in tr], 5)
-    oof: dict[int, dict] = {}
-    for k in range(5):
-        fit_idx = [train[j] for j in range(len(train)) if folds[j] != k]
-        test_idx = [train[j] for j in range(len(train)) if folds[j] == k]
-        heads = fit(x[fit_idx], [records[i]["type"] for i in fit_idx], [records[i]["facing_coarse"] for i in fit_idx])
-        oof.update(zip(test_idx, run(heads, x[test_idx])))
+    oof = dict(zip(train, out_of_fold(x[train], types, facings, [r["group"] for r in tr])))
     _report("\nCVAT, 5 folds by photo",
             {i: (records[i]["type"], None) for i in train},
             {i: {"type": oof[i]["type"], "confidence": oof[i]["type_p"]} for i in train},
-            {i: records[i]["facing_coarse"] for i in train
-             if records[i]["facing_coarse"] in COARSE and records[i]["type"] not in ("volume", "macro", "jib", "pinch")},
+            {i: f for i, f, k in zip(train, facings, facing_mask(types, facings)) if k},
             {i: oof[i]["facing_coarse"] for i in train})
 
     #Field captures: trained on all of CVAT, scored next to Haiku on the same holds.
-    heads = fit(x[train], [r["type"] for r in tr], [r["facing_coarse"] for r in tr])
+    heads = fit(x[train], types, facings)
     WEIGHTS.parent.mkdir(exist_ok=True)
     torch.save({"model": MODEL, "types": HOLD_TYPES, "facings": COARSE, "heads": heads}, WEIGHTS)
     all_pred = run(heads, x)
@@ -188,15 +218,23 @@ def main() -> None:
     _report("\nField captures, DINOv2 v1", truth,
             {k: {"type": p["type"], "confidence": p["type_p"]} for k, p in field.items()},
             facing_truth, {k: p["facing_coarse"] for k, p in field.items()})
-    haiku, haiku_facing = {}, {}
-    for capture in {k[0] for k in truth}:
+    #Haiku only where its answers were saved, on the same holds as DINOv2 there.
+    haiku, haiku_facing, covered = {}, {}, set()
+    for capture in sorted({k[0] for k in truth}):
         path = HAIKU / capture / "result.json"
         if path.exists():
+            covered.add(capture)
             result = json.loads(path.read_text(encoding="utf-8"))
             haiku.update({(capture, i): p for i, p in metrics.predictions_from_result(result).items()})
             haiku_facing.update({(capture, i): coarse_facing(f) for i, f in metrics.facings_from_result(result).items()})
-    if haiku:
-        _report(f"Field captures, Haiku sheets ({HAIKU})", truth, haiku, facing_truth, haiku_facing)
+    if covered:
+        on = lambda d: {k: v for k, v in d.items() if k[0] in covered}
+        _report(f"Field captures, Haiku sheets, slice 2 prompt ({len(covered)} captures with saved answers in {HAIKU})",
+                on(truth), haiku, on(facing_truth), haiku_facing)
+        if covered != {k[0] for k in truth}:
+            _report("Field captures, DINOv2 v1, the same captures", on(truth),
+                    {k: {"type": p["type"], "confidence": p["type_p"]} for k, p in on(field).items()},
+                    on(facing_truth), {k: p["facing_coarse"] for k, p in on(field).items()})
 
     #Pre-labels: out-of-fold for CVAT, so a disagreement isn't the model repeating its training label.
     with PRELABELS.open("w", encoding="utf-8") as f:

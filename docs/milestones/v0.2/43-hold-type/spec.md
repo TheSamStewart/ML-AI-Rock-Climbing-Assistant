@@ -338,6 +338,54 @@ Added 2026-12-11; see Decisions → "Slice 3 follow-ups" and "Slice 4 plan". Whe
 - Writes `datasets/merged/prelabels_v1.jsonl`: per record `{"id", "type", "type_p", "facing_coarse", "facing_p", "disagrees"}`, using out-of-fold predictions for CVAT so `disagrees` isn't memorised. Weights go to `backend/models/` (gitignored).
 - Tests use made-up embeddings; anything needing the downloaded model is marked `slow`.
 
+### Contracts (for the Tester): slice 4b, review fixes and the grid review page
+Added 2026-12-11; see Decisions → "Slice 4b/4c plan" and the slice 4a entry's reviewer concerns. Where this differs from the slice 4a contract, this one wins.
+
+**`training/hold_dataset.py`:**
+- **Record ids name the crop, not its position** (fix 1). `box_key(image, box) -> str` is `"<image>#x0,y0,x1,y1"`, each value with one decimal (`"cvat/a.jpg#1.0,2.5,30.0,40.0"`). A CVAT or public record's `id` is `box_key(image, box)`, so adding, removing or reordering other outlines in the photo doesn't change it. A field record's `id` stays `"<image>#<detection id>"`. Two outlines with the same box in one photo are one hold: the first is kept.
+- `square_crop(im, box, size, pad=0.15) -> PIL.Image` (fix 12): the `square_crop_box` region at `size × size`. When the photo edge clips the square (it isn't square), the rest is padded with `FILL` (`(124, 116, 104)`, ImageNet's mean colour), centred, never stretched: the hold keeps its aspect ratio.
+- `match_detector_classes(boxes, det_boxes, det_classes, min_iou=0.5) -> list[str]` (fix 5): per box, the class of the detection box with the highest box IoU, or `"HOLD"` when that IoU is below `min_iou`, or there are no detections. An empty `boxes` gives `[]`.
+- **CVAT `detector_class`** comes from the detector, not the label: `datasets/cvat/detections.json` (tracked; `{image name: [{"box": [x0, y0, x1, y1], "class": "HOLD" | "VOLUME"}]}`, pixels of the upright photo) is made once with `best.pt` and read after that, so the build runs without the weights.
+- `duplicate_groups(groups, thumbs, kept) -> set[str]` (fix 6): `thumbs` is `(n, 1024)` unit thumbnails, one per photo, `kept` `(m, 1024)` from earlier sources. A group is returned when **any** of its photos correlates (dot product) at `DUPLICATE_CORRELATION` (0.97) or more with any kept photo, and then all of that group's photos are left out. Empty `kept` gives an empty set.
+- **`occluded`** (fix 13) is a new record field: CVAT's flag as a bool; `null` for other sources.
+- `open_flags(review, id) -> list[str]`: the hold's flags still to act on, in stored order. A `"type"` flag is closed by a correction with a `"type"` key; a `"direction"` flag by a correction whose `"facing"` is not `null`; an `"outline"` flag is never closed here (fixing the outline in CVAT changes the box, so the id).
+- `apply_review(records, review) -> list[dict]`: `review` is `{"seen": [ids], "flags": {id: [flags]}, "corrections": {id: {"type"?, "facing"?}}}` (any key may be missing). Per record:
+  - a correction with type `"not_a_hold"` removes the record;
+  - a correction's `"type"` replaces `type`, sets `type2` to `null` and `label_source` to `"human"`;
+  - a correction's `"facing"` (may be `null`, meaning unknown) replaces `facing_coarse` and sets `facing_ok` true;
+  - `flags` is `open_flags`; `reviewed` is true when the id is in `seen` or has a correction.
+  - Records with no review entry are unchanged apart from `flags: []` and `reviewed: false`. The input list isn't modified.
+- `build()` applies `datasets/review/review.json` (when present) with `apply_review`.
+- Fix 14: a `clinbing` image's size is read from the EXIF-upright image.
+
+**`training/dino.py`** (fixes 2, 7, 8, 9, 10). `COARSE = ("up", "side", "down", "none")`, `NO_FACING = ("jib", "macro", "volume", "pinch")`.
+- `train_linear(x, y, n_classes, steps=300, seed=0) -> head` (a dict with `"mean"`, `"std"`, `"layer"`): softmax regression on standardised features, each class weighted by `len(y) / (n_classes · its count)` (0 for an absent class). Seeded: two calls with the same inputs give the same predictions. A feature whose training standard deviation is 0 gets std 1 (so a constant feature can't blow up at prediction).
+- `predict(head, x) -> (n, n_classes)` probabilities; each row sums to 1.
+- `apply_rules(types, facings) -> facings`: `macro` and `volume` → `"none"`, `pinch` → `None`, others unchanged.
+- `facing_mask(types, facings) -> bool array`: true where the type isn't in `NO_FACING` and the facing is in `COARSE`.
+- `fit(x, types, facings) -> (type head, facing head)`: the type head on every row; the facing head only on `facing_mask` rows.
+- `run(heads, x) -> [{"type", "type_p", "facing_coarse", "facing_p"}]`: `type_p` is the top type probability; `facing_coarse` follows `apply_rules`; `facing_p` is `None` for `macro`, `volume` and `pinch` (a rule, not the head, set it).
+- `out_of_fold(x, types, facings, groups, k=5) -> list`: `run`'s output per row, each from heads fitted on the rows of the other `k − 1` folds (`group_folds`), so no row is predicted by a model trained on its group.
+- `features(records, emb)`: `[emb, log rel_size (0 when null), detector_class == "VOLUME"]`.
+- Embeddings are cached by `box_key` in a file whose name carries the crop settings (`embeddings_dinov2_vits14_sq224.npz`).
+- `main` trains on CVAT `human` records without an open `"type"` or `"outline"` flag, and treats an open `"direction"` flag's facing as unknown. It scores Haiku only on captures with saved answers, labelled as the slice 2 prompt, next to DINOv2 on the same captures.
+
+**`training/review_grid.py`** (new, dev only; stdlib server on 127.0.0.1, default port 8770). `FLAGS = ("type", "direction", "outline")`, `FIX_LISTS = ("type", "direction", "pinch_axis")`, `PUBLIC = ("maine", "patrick", "capstone", "clinbing")`, `SAMPLE = 250`, `SCREEN = 50`.
+- `review_set(records, n=250, seed=0) -> list`: every `cvat` record, plus `min(n, available)` random records from each public source. The same inputs give the same sample, and one source's sample doesn't change when another source's records change. `field` records are never included (they're the test set).
+- `empty_review()`, `load_review(path)`: a missing file gives `{"seen": [], "flags": {}, "corrections": {}}`; missing keys are filled.
+- `current(record, review) -> (type, facing)`: the correction's `"type"` / `"facing"` where present, else the record's `type` / `facing_coarse`.
+- `facing_ok(type, facing) -> bool` (the coarse rules): `None` always passes; `pinch` takes only `PINCH_AXES`; `macro` and `volume` only `"none"`; others only `COARSE`.
+- `screen(holds, prelabels, review, source, type, size=50) -> list`: unseen holds of that source whose `current` type is `type`. Ordered: holds whose pre-label type differs first, highest `type_p` first; then the rest by `image`, then `id`. At most `size`. `prelabels` is `{id: {"type", "type_p", ...}}`; a hold with no pre-label counts as agreeing.
+- `submit_screen(review, ids, flags, allowed)`: adds `ids` to `seen` (no duplicates) and sets each id's flags to its entry in `flags` (deduplicated, in `FLAGS` order), removing the entry for an id with none. `ValueError` when an id isn't in `allowed`, a `flags` key isn't in `ids`, or a flag isn't in `FLAGS`.
+- `correct(review, record, hold_type=None, facing=None)`: stores the hold's correction (merged with any earlier one).
+  - `hold_type == "not_a_hold"` replaces the correction with `{"type": "not_a_hold"}`.
+  - Otherwise, a type not in `HOLD_TYPES`, or neither argument, raises `ValueError`; so does a facing that fails `facing_ok` for the new (or current) type.
+  - With no facing given: a new `macro` / `volume` gets `"none"`; a current facing the type's rules don't allow becomes `None` (unknown), e.g. a jug facing `up` corrected to `pinch`.
+- `fix_list(holds, review, name) -> list`, ordered by `image`, then `id`: `"type"` and `"direction"` are holds with that open flag; `"pinch_axis"` is `cvat` holds whose `current` type is `pinch` and facing isn't in `PINCH_AXES`. Another name raises `ValueError`.
+- `export(holds, review, out, tiles) -> {flag: count}`: per flag, `out/<flag>/` is emptied and refilled with each hold with that open flag: its crop (`tile_name(id)`) and `list.json` = `{"flag", "photos": {image: count}, "holds": [{"file", "id", "source", "image", "box", "type", "facing_coarse"}]}`.
+- `summary(holds, review)`: per source (`cvat`, then `PUBLIC`), `total`, `seen`, the count per flag, `type_flag_rate` (type flags / seen, `null` when none seen) and per type `{type, total, unseen}`; plus `fix`: the length of each fix list.
+- `make_handler(holds, prelabels, review_path, tiles)`: `GET /api/summary`, `GET /api/screen?source=&type=`, `GET /api/fix?list=`, `GET /tile/<name>` (only names inside `tiles`), `POST /api/screen {"ids", "flags"}`, `POST /api/correct {"id", "type"?, "facing"?}`. A bad request is a 400 with `{"error"}`, and nothing is saved. Every successful POST writes `review_path` straight away.
+
 ### Contracts (for the Tester): slice 2, orientation
 Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
 
@@ -603,3 +651,9 @@ If slices 5 and 6 can't beat the target: **fallback** to Roboflow Train on a Rob
   - **Privacy:** the CVAT username and email are stripped from `annotations.xml` (the repo is public). Earlier commits still have them; rewriting history is the human's call.
 - **CVAT `Edge` is a rail, unchecked** (human, 2026-12-11, after v1 predicted no rails because the flagged edges were left out of training): `exact`, so the 119 are trained on. Maine's `Edges` stay `flagged` (someone else's labels).
 - **Slice 4a review answers** (human, 2026-12-11): no CVAT photo shows a field-capture wall, and no two CVAT photos share a wall, so grouping by photo is grouping by wall (no leakage between the CVAT folds or into the field-capture test). All 14 reviewer concerns are to be fixed at the start of 4b.
+- **Slice 4b/4c plan** (human, 2026-12-11; approach A of three: B, grid and fix views inside `label_hold_types.py`, rejected as too coupled to the field-capture label format; C, review every public hold, rejected as many hours when a sample shows whether a source is worth keeping):
+  - **4b:** the 14 reviewer fixes; a new dev-only review page `training/review_grid.py` (grid view that only flags, plus a fix view for the correction passes); flags and corrections in tracked files under `backend/datasets/review/`, applied by `hold_dataset`; flagged holds exported to `backend/datasets/flagged/<flag>/`. Contract: "slice 4b".
+  - **The human's pass, between 4b and 4c:** all of CVAT in the grid; the 130 CVAT pinch axes and the "wrong type" flags in the fix view; a random 250 per public source in the grid, which also gives each source's label error rate.
+  - **4c:** v2 on the corrected CVAT, then each public source added one at a time and kept only if it raises both the field-capture and the CVAT scores.
+  - **Real detector classes for CVAT** (fix 5): `best.pt` is copied from the main checkout into this worktree's `backend/models/` (gitignored), the detector is run on the CVAT photos, and each outline takes the class of the detection it overlaps most (IoU ≥ 0.5), else `HOLD`.
+  - **CVAT `Side` left/right waits for slice 5** (agent's recommendation, not objected to): facing isn't usable yet and 4b is about types.

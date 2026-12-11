@@ -236,7 +236,7 @@
    "facing": null,
    "turned": false,
    "flag": "unclear",
-   "prefill": "other"
+   "prefill": null
   },
   "29": {
    "type": null,

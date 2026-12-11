@@ -84,7 +84,7 @@
    "facing": "none",
    "turned": false,
    "flag": null,
-   "prefill": "other"
+   "prefill": null
   },
   "10": {
    "type": "jib",

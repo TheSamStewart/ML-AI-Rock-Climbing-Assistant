@@ -42,3 +42,5 @@ backend/datasets/**
 !backend/datasets/**/*.xml
 !backend/datasets/**/*.json
 !backend/datasets/**/*.yaml
+# The review page's export (training.review_grid --export), rebuilt on demand.
+backend/datasets/flagged/
