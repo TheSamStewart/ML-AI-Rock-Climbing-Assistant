@@ -59,9 +59,6 @@ from wall_analysis import hold_type
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURES = ROOT / "backend" / "field_captures"
 LABEL_FILE = "hold_types.json"
-#Re-shots of 173154's wall (spec Decisions, "Duplicates are labelled once"):
-#left out so the same holds aren't classified and scored twice.
-RESHOTS = ("173256", "173344")
 
 #Set-ups scored on the same labels (spec AC 3). "sheets" is production's
 #classify(); "crops" sends each hold as its own bigger image.
@@ -402,9 +399,10 @@ def main() -> None:
         args.out = Path(tempfile.gettempdir()) / name
     folders = sorted(
         f for f in CAPTURES.iterdir()
-        if (f / "capture.json").exists() and not any(r in f.name for r in RESHOTS)
+        if (f / "capture.json").exists() and f.name not in metrics.RESHOTS
         and (not args.only or any(o in f.name for o in args.only))
     )
+    print("skipped (re-shots of 173154's wall): " + ", ".join(metrics.RESHOTS))
     if not args.score_only:
         _load_env_key()
         if not os.environ.get("ANTHROPIC_API_KEY"):

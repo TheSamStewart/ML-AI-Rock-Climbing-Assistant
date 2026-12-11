@@ -30,10 +30,6 @@
               <url>https://app.cvat.ai/api/projects/372104/dataset/export/api/jobs/3695847</url>
             </segment>
           </segments>
-          <owner>
-            <username>Sixsa</username>
-            <email>samstew367@gmail.com</email>
-          </owner>
           <assignee></assignee>
         </task>
         <task>
@@ -57,18 +53,10 @@
               <url>https://app.cvat.ai/api/projects/372104/dataset/export/api/jobs/3695861</url>
             </segment>
           </segments>
-          <owner>
-            <username>Sixsa</username>
-            <email>samstew367@gmail.com</email>
-          </owner>
           <assignee></assignee>
         </task>
       </tasks>
       <subsets>Train</subsets>
-      <owner>
-        <username>Sixsa</username>
-        <email>samstew367@gmail.com</email>
-      </owner>
       <assignee></assignee>
       <labels>
         <label>

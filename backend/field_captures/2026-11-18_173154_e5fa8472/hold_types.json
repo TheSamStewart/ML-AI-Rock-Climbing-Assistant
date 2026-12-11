@@ -297,7 +297,7 @@
   "36": {
    "type": "macro",
    "type2": null,
-   "facing": null,
+   "facing": "none",
    "turned": false,
    "flag": null,
    "prefill": "jug"

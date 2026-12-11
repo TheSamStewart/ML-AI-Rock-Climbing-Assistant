@@ -30,10 +30,12 @@ from PIL import Image, ImageDraw
 from wall_analysis import hold_type
 from wall_analysis.hold_type import HOLD_TYPES, MODEL, HoldTypeError, build_sheets, classify, parse_answer
 
-SPEC_TYPES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
+SPEC_TYPES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume"]  # slice 4a: no "other"
 # Slice 2 orientation: FACINGS, in this order (8 directions clockwise from up,
 # then none; changed 2026-12-06 from 4 directions).
 SPEC_FACINGS = ["up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left", "none"]
+# Slice 4a: a pinch's facing is one of these axes, never one of FACINGS.
+SPEC_PINCH_AXES = ["vertical", "horizontal"]
 PER_HOLD = 70  # MAX_TOKENS_PER_HOLD (slice 2 orientation; it was 60)
 MAX_SIDE = 1568
 MAX_CROPS_PER_SHEET = 100
@@ -184,21 +186,27 @@ class FakeAsyncClient:
 
 
 def _type_for(id_, shift=0):
-    # Deterministic answer per id: cycles through the ten types. `shift` gives
+    # Deterministic answer per id: cycles through the types. `shift` gives
     # a different (retry) answer for the same id.
-    return SPEC_TYPES[(id_ + shift) % 10]
+    return SPEC_TYPES[(id_ + shift) % len(SPEC_TYPES)]
 
 
 def _facing_for(id_, shift=0):
     # Deterministic facing per id (slice 2 orientation), like _type_for. Cycles
-    # through 9 while types cycle through 10, so the fake answers also give
-    # volumes facings other than "none".
-    return SPEC_FACINGS[(id_ + shift) % 9]
+    # through the 9 facings and 2 pinch axes (11) while types cycle through 9,
+    # so every type is also answered with facings its rules don't allow.
+    values = SPEC_FACINGS + SPEC_PINCH_AXES
+    return values[(id_ + shift) % len(values)]
 
 
 def _expected_facing(id_, shift=0):
-    # parse_answer: a volume's facing is always "none", whatever the answer said.
-    return "none" if _type_for(id_, shift) == "volume" else _facing_for(id_, shift)
+    # parse_answer (slice 4a): macro and volume always face "none"; a pinch
+    # keeps only an axis; every other type keeps only one of FACINGS.
+    type_, facing = _type_for(id_, shift), _facing_for(id_, shift)
+    if type_ in ("macro", "volume"):
+        return "none"
+    allowed = SPEC_PINCH_AXES if type_ == "pinch" else SPEC_FACINGS
+    return facing if facing in allowed else None
 
 
 def _answer_all(dets, shift=0, confidence=0.8, leave_out=(), type_override=None):
@@ -417,7 +425,7 @@ NO_RETRY_STATUSES = (400, 401, 403, 404, 413, 422)
 # --- constants -----------------------------------------------------------------
 
 
-def test_hold_types_are_the_ten_types_in_spec_order():
+def test_hold_types_are_the_nine_types_in_spec_order():
     assert list(HOLD_TYPES) == SPEC_TYPES
 
 
@@ -469,6 +477,7 @@ print("DEFS_PROBE " + json.dumps({
     "loaded": {m: m in sys.modules for m in json.loads(sys.argv[1])},
     "names": [n for n in ("HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
                           "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_BETWEEN", "FACING_VOLUMES",
+                          "PINCH_AXES", "PINCH_AXIS_DEFINITIONS", "FACING_PINCHES", "FACING_MACROS",
                           "FACING_DIAGONAL") if hasattr(defs, n)],
 }))
 """
@@ -486,7 +495,8 @@ def test_hold_type_defs_imports_nothing_heavy():
 
     assert probe["loaded"] == {m: False for m in HEAVY_MODULES}
     assert probe["names"] == ["HOLD_TYPES", "HOLD_TYPE_DEFINITIONS", "MACRO_VS_VOLUME",
-                              "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_BETWEEN", "FACING_VOLUMES"]
+                              "FACINGS", "FACING_DEFINITIONS", "AS_MOUNTED", "FACING_BETWEEN", "FACING_VOLUMES",
+                              "PINCH_AXES", "PINCH_AXIS_DEFINITIONS", "FACING_PINCHES", "FACING_MACROS"]
 
 
 def test_hold_type_reexports_the_same_objects_as_hold_type_defs():
@@ -575,7 +585,8 @@ def test_facing_definitions_match_the_facing_table_in_facings_order():
 
 
 @pytest.mark.parametrize("name, label", [("AS_MOUNTED", "As mounted"), ("FACING_BETWEEN", "In between"),
-                                         ("FACING_VOLUMES", "Volumes")])
+                                         ("FACING_VOLUMES", "Volumes"), ("FACING_PINCHES", "Pinches"),
+                                         ("FACING_MACROS", "Macros")])
 def test_as_mounted_and_facing_rules_are_word_for_word_from_hold_types_md(name, label):
     from wall_analysis import hold_type_defs
 
@@ -584,7 +595,27 @@ def test_as_mounted_and_facing_rules_are_word_for_word_from_hold_types_md(name, 
     assert _doc_rule(label) in value, f"{name}: word for word from docs/hold_types.md"
 
 
+def test_pinch_axes_and_definitions_match_the_pinch_axis_table():
+    # Slice 4a: {axis: text} from the doc's "| Pinch axis |" table, in PINCH_AXES order.
+    from wall_analysis import hold_type_defs
+
+    m = re.search(r"^\|\s*Pinch axis\s*\|.*?$(.*?)(?=^\s*$)", _doc_text(), re.MULTILINE | re.DOTALL)
+    assert m, "docs/hold_types.md has no 'Pinch axis' table"
+    doc = {}
+    for line in m.group(1).splitlines():
+        row = re.match(r"^\|\s*([A-Za-z]+)\s*\|\s*(.+?)\s*\|\s*$", line)
+        if row:
+            doc[row.group(1).lower()] = row.group(2)
+
+    assert tuple(hold_type_defs.PINCH_AXES) == ("vertical", "horizontal")
+    assert list(doc) == SPEC_PINCH_AXES
+    assert list(hold_type_defs.PINCH_AXIS_DEFINITIONS) == SPEC_PINCH_AXES
+    assert dict(hold_type_defs.PINCH_AXIS_DEFINITIONS) == doc
+
+
 def test_system_prompt_says_crops_are_upright_and_has_the_facing_rules():
+    from wall_analysis import hold_type_defs
+
     prompt = hold_type.SYSTEM_PROMPT
 
     assert isinstance(prompt, str)
@@ -594,6 +625,11 @@ def test_system_prompt_says_crops_are_upright_and_has_the_facing_rules():
     assert hold_type.FACING_VOLUMES in prompt
     for facing in SPEC_FACINGS:
         assert hold_type.FACING_DEFINITIONS[facing] in prompt, facing
+    # Slice 4a: the pinch axes and the pinch and macro facing rules.
+    for axis in SPEC_PINCH_AXES:
+        assert hold_type_defs.PINCH_AXIS_DEFINITIONS[axis] in prompt, axis
+    assert hold_type_defs.FACING_PINCHES in prompt
+    assert hold_type_defs.FACING_MACROS in prompt
 
 
 def _hold_item_schema(schema):
@@ -622,8 +658,9 @@ def _assert_facing_in_schema(schema):
     props = item["properties"]
     # Facing before type, so the model judges the orientation first.
     assert list(props) == ["id", "facing", "type", "type2", "confidence"], list(props)
+    # Slice 4a: [*FACINGS, *PINCH_AXES].
     facing_enum = list(props["facing"]["enum"])
-    assert sorted(facing_enum) == sorted(SPEC_FACINGS) and len(facing_enum) == 9, facing_enum
+    assert sorted(facing_enum) == sorted(SPEC_FACINGS + SPEC_PINCH_AXES) and len(facing_enum) == 11, facing_enum
     assert "facing" in item.get("required", []), item.get("required")
 
 
@@ -766,7 +803,7 @@ def test_parse_answer_accepts_every_type(type_):
     assert result[3]["type"] == type_
 
 
-@pytest.mark.parametrize("bad_type", ["unsure", "banana", "", "edge", "foothold", None])
+@pytest.mark.parametrize("bad_type", ["unsure", "banana", "", "edge", "foothold", "other", None])
 def test_parse_answer_type_not_in_list_becomes_none(bad_type):
     result = parse_answer({"holds": [_hold(3, bad_type, "none", 0.5)]}, [3])
 
@@ -784,7 +821,7 @@ def test_parse_answer_type2_not_in_list_becomes_none(bad_type2):
 def test_parse_answer_type2_equal_to_type_becomes_none(type_):
     result = parse_answer({"holds": [_hold(3, type_, type_, 0.5)]}, [3])
 
-    facing = "none" if type_ == "volume" else "up"  # a volume always faces none
+    facing = {"volume": "none", "pinch": None}.get(type_, "up")  # a volume faces none; "up" isn't a pinch axis
     assert result[3] == {"type": type_, "type2": None, "confidence": 0.5, "facing": facing}
 
 
@@ -825,9 +862,9 @@ def test_parse_answer_non_number_confidence_becomes_none(raw):
 
 
 def test_parse_answer_missing_ids_get_all_none():
-    result = parse_answer({"holds": [_hold(5, "pinch", "none", 0.7, "none")]}, IDS)
+    result = parse_answer({"holds": [_hold(5, "pinch", "none", 0.7, "vertical")]}, IDS)
 
-    assert result == {3: ALL_NONE, 5: {"type": "pinch", "type2": None, "confidence": 0.7, "facing": "none"}, 8: ALL_NONE}
+    assert result == {3: ALL_NONE, 5: {"type": "pinch", "type2": None, "confidence": 0.7, "facing": "vertical"}, 8: ALL_NONE}
 
 
 def test_parse_answer_empty_holds_gives_all_none_for_every_id():
@@ -881,7 +918,8 @@ def test_parse_answer_accepts_every_facing(facing):
     assert result[3] == {"type": "rail", "type2": None, "confidence": 0.6, "facing": facing}
 
 
-@pytest.mark.parametrize("bad_facing", ["north", "", "Up", "UP", "sideways", "undercling", 1, None, ["up"]])
+@pytest.mark.parametrize("bad_facing", ["north", "", "Up", "UP", "sideways", "undercling", 1, None, ["up"],
+                                        "vertical", "horizontal"])  # slice 4a: an axis is only a pinch's
 def test_parse_answer_facing_not_in_facings_becomes_none_and_the_type_stands(bad_facing):
     result = parse_answer({"holds": [_hold(3, "jug", "pinch", 0.7, bad_facing)]}, [3])
 
@@ -902,14 +940,27 @@ def test_parse_answer_facing_is_none_whenever_type_is_none(facing):
     assert result[3]["facing"] is None
 
 
-@pytest.mark.parametrize("facing", [*SPEC_FACINGS, "north", None, "missing"])
-def test_parse_answer_volume_facing_is_always_none(facing):
-    # Spec (2026-12-06): when type is volume, facing is "none", whatever the answer said.
-    hold = _hold(3, "volume", "macro", 0.7, facing)
+@pytest.mark.parametrize("type_, type2", [("volume", "macro"), ("macro", "jug")])
+@pytest.mark.parametrize("facing", [*SPEC_FACINGS, *SPEC_PINCH_AXES, "north", None, "missing"])
+def test_parse_answer_volume_and_macro_facing_is_always_none(facing, type_, type2):
+    # Spec (2026-12-06, slice 4a for macro): facing is "none", whatever the answer said.
+    hold = _hold(3, type_, type2, 0.7, facing)
     if facing == "missing":
         del hold["facing"]
 
-    assert parse_answer({"holds": [hold]}, [3]) == {3: {"type": "volume", "type2": "macro", "confidence": 0.7, "facing": "none"}}
+    assert parse_answer({"holds": [hold]}, [3]) == {3: {"type": type_, "type2": type2, "confidence": 0.7, "facing": "none"}}
+
+
+@pytest.mark.parametrize("facing, expected", [
+    *((a, a) for a in SPEC_PINCH_AXES),
+    *((f, None) for f in SPEC_FACINGS),   # "none" included: a pinch always has an axis
+    ("diagonal", None), (None, None),
+])
+def test_parse_answer_pinch_keeps_only_an_axis_and_the_type_stands(facing, expected):
+    # Slice 4a: a pinch's facing is kept only if it's in PINCH_AXES.
+    result = parse_answer({"holds": [_hold(3, "pinch", "sloper", 0.6, facing)]}, [3])
+
+    assert result[3] == {"type": "pinch", "type2": "sloper", "confidence": 0.6, "facing": expected}
 
 
 # --- classify ---------------------------------------------------------------------
@@ -2015,13 +2066,6 @@ async def test_classify_ample_budget_types_everything_as_before():
     assert result["retried_sheets"] == 0 and result["failed_sheets"] == 0
 
 
-def test_other_definition_is_not_a_hidden_unsure():
-    # Review of the follow-ups (2026-11-29): "Other" no longer says "or unclear".
-    from wall_analysis import hold_type_defs
-
-    assert "unclear" not in hold_type_defs.HOLD_TYPE_DEFINITIONS["other"].lower()
-
-
 # --- slice 2: which failures are retried, the pause, and failure logging ------------
 # Spec, "Retry pass" (slice 2, human 2026-11-29) and "Overall budget" (final
 # review concern 3).
@@ -2661,7 +2705,7 @@ async def test_classify_types_entries_have_exactly_the_spec_keys():
     assert result["types"]
     for t in result["types"]:
         assert set(t) == {"id", "type", "type2", "confidence", "facing", "source"}
-        assert t["facing"] in SPEC_FACINGS
+        assert t["facing"] == _expected_facing(t["id"])  # slice 4a: rules by type
 
 
 @pytest.mark.anyio

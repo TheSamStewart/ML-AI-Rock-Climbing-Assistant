@@ -8,7 +8,14 @@ and "Contracts: slice 2, facing and turned scoring".
 
 from collections import Counter
 
-from wall_analysis.hold_type_defs import FACINGS, HOLD_TYPES
+from wall_analysis.hold_type_defs import FACINGS, HOLD_TYPES, PINCH_AXES, facing_allowed
+
+#Every value a facing can take: the 8 directions, none, and a pinch's axis.
+_ALL_FACINGS = (*FACINGS, *PINCH_AXES)
+
+#Re-shots of 173154's wall (spec Decisions, "Duplicates are labelled once"):
+#left out everywhere, so the same holds aren't scored or trained on twice.
+RESHOTS = ("2026-11-18_173256_39de9e4b", "2026-11-18_173344_9ee79fae")
 
 #Confidence bands for "accuracy by confidence band" (AC 3): [low, high).
 BANDS = ((0.0, 0.5), (0.5, 0.8), (0.8, 1.01))
@@ -62,7 +69,7 @@ def score(truth: dict[int, tuple[str, str | None]], pred: dict[int, dict]) -> di
     and the confusion matrix use the human type the prediction matched (its
     first type when it matched neither)."""
     n = len(truth)
-    correct = strict = covered = other_pred = 0
+    correct = strict = covered = 0
     confusion: dict[str, Counter] = {}
     bands: dict[str, list[int]] = {}
     for hold_id, (t, t2) in truth.items():
@@ -72,7 +79,6 @@ def score(truth: dict[int, tuple[str, str | None]], pred: dict[int, dict]) -> di
         correct += ok
         strict += p is not None and p == t
         covered += p is not None
-        other_pred += p == "other"
         actual = p if ok else t
         confusion.setdefault(actual, Counter())[p or "?"] += 1
         b = bands.setdefault(_band(conf) if p is not None else "none", [0, 0])
@@ -98,7 +104,6 @@ def score(truth: dict[int, tuple[str, str | None]], pred: dict[int, dict]) -> di
         "accuracy": correct / n if n else None,
         "accuracy_strict": strict / n if n else None,
         "coverage": covered / n if n else None,
-        "other_rate": other_pred / n if n else None,
         "macro_f1": sum(f1s) / len(f1s) if f1s else None,
         "per_class": per_class,
         "confusion": {k: dict(v) for k, v in confusion.items()},
@@ -107,15 +112,16 @@ def score(truth: dict[int, tuple[str, str | None]], pred: dict[int, dict]) -> di
 
 
 def orientation_from_labels(label_file: dict) -> tuple[dict[int, str], set[int]]:
-    """{id: facing} for typed holds other than volumes (a volume's facing is
-    always none by rule, so scoring it would inflate the result), and the ids
-    the human ticked "turned"."""
+    """{id: facing} for typed holds whose facing follows the rules for their
+    type, and the ids the human ticked "turned". Volumes and macros are left
+    out (always none by rule, so scoring them would inflate the result), and so
+    are jibs (not scored, human 2026-12-11)."""
     facings: dict[int, str] = {}
     turned: set[int] = set()
     for key, h in (label_file.get("holds") or {}).items():
         if h.get("type") not in HOLD_TYPES:
             continue
-        if h["type"] != "volume" and h.get("facing") in FACINGS:
+        if h["type"] not in ("volume", "macro", "jib") and facing_allowed(h["type"], h.get("facing")):
             facings[int(key)] = h["facing"]
         if h.get("turned") is True:
             turned.add(int(key))
@@ -124,7 +130,7 @@ def orientation_from_labels(label_file: dict) -> tuple[dict[int, str], set[int]]
 
 def facings_from_result(result: dict) -> dict[int, str | None]:
     """{id: facing} from a classify() result; an unknown facing becomes None."""
-    return {t["id"]: t.get("facing") if t.get("facing") in FACINGS else None
+    return {t["id"]: t.get("facing") if t.get("facing") in _ALL_FACINGS else None
             for t in result.get("types") or [] if isinstance(t, dict) and isinstance(t.get("id"), int)}
 
 
@@ -133,7 +139,8 @@ _DIRECTIONS = FACINGS[:8]
 
 
 def _within_45(a: str, b: str) -> bool:
-    """Same facing, or two directions one 45-degree step apart; the circle wraps (up-left / up)."""
+    """Same facing, or two directions one 45-degree step apart; the circle wraps (up-left / up).
+    A pinch axis isn't on the circle, so it's within 45 only of itself."""
     if a == b:
         return True
     if a not in _DIRECTIONS or b not in _DIRECTIONS:
@@ -177,7 +184,7 @@ def format_score(s: dict, title: str) -> str:
         return f"{title}: no labelled holds"
     lines = [
         f"{title}: {s['n']} holds | accuracy {pct(s['accuracy'])} (target 95%; first type only {pct(s['accuracy_strict'])}) "
-        f"| macro-F1 {s['macro_f1']:.3f} | coverage {pct(s['coverage'])} | 'other' {pct(s['other_rate'])}",
+        f"| macro-F1 {s['macro_f1']:.3f} | coverage {pct(s['coverage'])}",
         "  class     precision  recall   F1     truth  predicted",
     ]
     for c, m in s["per_class"].items():
@@ -197,14 +204,14 @@ def format_score(s: dict, title: str) -> str:
 def format_facing(s: dict, title: str) -> str:
     if not s["n"]:
         return f"{title}: no labelled facings"
-    cols = [f for f in FACINGS if f in s["confusion"] or any(f in r for r in s["confusion"].values())]
+    cols = [f for f in _ALL_FACINGS if f in s["confusion"] or any(f in r for r in s["confusion"].values())]
     if any("?" in r for r in s["confusion"].values()):
         cols.append("?")
     lines = [
-        f"{title}: {s['n']} holds (volumes left out) | exact {pct(s['accuracy'])} | within 45 deg {pct(s['within_45'])}",
+        f"{title}: {s['n']} holds (volumes, macros and jibs left out) | exact {pct(s['accuracy'])} | within 45 deg {pct(s['within_45'])}",
         "  confusion (rows = human, columns = predicted):",
         "              " + " ".join(f"{c[:7]:>7s}" for c in cols),
     ]
-    for r in [f for f in FACINGS if f in s["confusion"]]:
+    for r in [f for f in _ALL_FACINGS if f in s["confusion"]]:
         lines.append(f"  {r:11s} " + " ".join(f"{s['confusion'][r].get(c, 0) or '.':>7}" for c in cols))
     return "\n".join(lines)

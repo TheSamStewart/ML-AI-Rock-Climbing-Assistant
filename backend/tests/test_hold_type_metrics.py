@@ -90,7 +90,8 @@ def test_truth_from_labels_type2_equal_to_type_becomes_none():
 
 
 def test_truth_from_labels_type_not_in_list_is_not_truth():
-    truth, _ = truth_from_labels(_label_file({"0": _h("edge"), "1": _h("jug")}))
+    # "other" is no longer a type (slice 4a).
+    truth, _ = truth_from_labels(_label_file({"0": _h("edge"), "1": _h("jug"), "2": _h("other")}))
     assert truth == {1: ("jug", None)}
 
 
@@ -128,7 +129,7 @@ def test_predictions_from_result_reads_type_and_confidence():
     }
 
 
-@pytest.mark.parametrize("bad", ["unsure", "edge", "Jug", ""])
+@pytest.mark.parametrize("bad", ["unsure", "edge", "Jug", "", "other"])
 def test_predictions_from_result_type_not_in_list_becomes_none(bad):
     pred = predictions_from_result({"types": [_types_entry(5, bad, 0.6)]})
     assert pred[5]["type"] is None
@@ -158,7 +159,7 @@ def test_score_accuracy_and_coverage():
     assert _close(s["accuracy"], 0.4)
     assert _close(s["accuracy_strict"], 0.4)
     assert _close(s["coverage"], 0.8)
-    assert _close(s["other_rate"], 0.0)
+    assert "other_rate" not in s  # slice 4a: gone with the "other" type
 
 
 def test_score_per_class():
@@ -294,38 +295,27 @@ def test_score_missing_prediction_on_a_type2_hold_counts_against_type():
 
 
 # --------------------------------------------------------------------------
-# score: a type only in the predictions; other_rate
+# score: a type only in the predictions
 # --------------------------------------------------------------------------
-# truth: 1 jug, 2 jug; pred: 1 jug, 2 other
-#   accuracy 0.5, coverage 1, other_rate 0.5
-#   jug:   P 1/1 = 1, R 1/2 -> F1 2/3
-#   other: P 0/1 = 0, R None (never in labels) -> F1 0
+# truth: 1 jug, 2 jug; pred: 1 jug, 2 pocket
+#   accuracy 0.5, coverage 1
+#   jug:    P 1/1 = 1, R 1/2 -> F1 2/3
+#   pocket: P 0/1 = 0, R None (never in labels) -> F1 0
 #   macro_f1 = (2/3 + 0) / 2 = 1/3
 
 
 def test_score_type_only_predicted_has_recall_none_and_f1_zero():
-    s = score({1: ("jug", None), 2: ("jug", None)}, {1: _p("jug"), 2: _p("other")})
+    s = score({1: ("jug", None), 2: ("jug", None)}, {1: _p("jug"), 2: _p("pocket")})
     assert _close(s["accuracy"], 0.5)
     assert _close(s["coverage"], 1.0)
-    assert _close(s["other_rate"], 0.5)
     pc = s["per_class"]
-    assert set(pc) == {"jug", "other"}
+    assert set(pc) == {"jug", "pocket"}
     assert _close(pc["jug"]["f1"], 2 / 3)
-    assert _close(pc["other"]["precision"], 0.0)
-    assert pc["other"]["recall"] is None
-    assert pc["other"]["f1"] == 0
-    assert pc["other"]["support"] == 0 and pc["other"]["predicted"] == 1
+    assert _close(pc["pocket"]["precision"], 0.0)
+    assert pc["pocket"]["recall"] is None
+    assert pc["pocket"]["f1"] == 0
+    assert pc["pocket"]["support"] == 0 and pc["pocket"]["predicted"] == 1
     assert _close(s["macro_f1"], 1 / 3)
-
-
-def test_score_other_rate_counts_every_truth_hold_in_the_denominator():
-    # 4 holds, 1 predicted other, 1 missing -> other_rate 1/4, coverage 3/4.
-    truth = {1: ("jug", None), 2: ("crimp", None), 3: ("other", None), 4: ("rail", None)}
-    pred = {1: _p("jug"), 2: _p("other"), 3: _p("crimp")}
-    s = score(truth, pred)
-    assert _close(s["other_rate"], 0.25)
-    assert _close(s["coverage"], 0.75)
-    assert _close(s["accuracy"], 0.25)
 
 
 # --------------------------------------------------------------------------
@@ -348,7 +338,6 @@ def test_score_no_predictions_at_all():
     assert _close(s["accuracy"], 0.0)
     assert _close(s["accuracy_strict"], 0.0)
     assert _close(s["coverage"], 0.0)
-    assert _close(s["other_rate"], 0.0)
     assert s["confusion"]["jug"].get("?") == 1
     assert s["confusion"]["crimp"].get("?") == 1
     assert s["per_class"]["jug"]["precision"] is None
@@ -357,10 +346,9 @@ def test_score_no_predictions_at_all():
 
 def test_score_ignores_predictions_for_holds_not_in_truth():
     truth = {1: ("jug", None)}
-    s = score(truth, {1: _p("jug"), 99: _p("jib"), 100: _p("other")})
+    s = score(truth, {1: _p("jug"), 99: _p("jib"), 100: _p("pocket")})
     assert _close(s["accuracy"], 1.0)
     assert _close(s["coverage"], 1.0)
-    assert _close(s["other_rate"], 0.0)
     assert set(s["per_class"]) == {"jug"}
     assert _close(s["macro_f1"], 1.0)
     assert set(s["confusion"]) == {"jug"}
@@ -448,17 +436,15 @@ def test_score_missing_confidence_key_goes_in_none():
 
 
 def test_score_empty_truth_gives_none_rates():
-    s = score({}, {1: _p("jug"), 2: _p("other")})
+    s = score({}, {1: _p("jug"), 2: _p("crimp")})
     assert s["accuracy"] is None
     assert s["coverage"] is None
-    assert s["other_rate"] is None
 
 
 def test_score_empty_truth_and_empty_predictions():
     s = score({}, {})
     assert s["accuracy"] is None
     assert s["coverage"] is None
-    assert s["other_rate"] is None
 
 
 # --------------------------------------------------------------------------
@@ -561,6 +547,23 @@ def test_orientation_from_labels_facings_and_turned():
     assert turned == {1, 3}
 
 
+def test_orientation_from_labels_slice_4a_facing_rules_by_type():
+    # Slice 4a: volume, macro and jib facings aren't scored; a pinch counts
+    # only with an axis, every other type only with one of FACINGS.
+    facings, turned = orientation_from_labels(_label_file({
+        "0": _ho("pinch", "vertical"),
+        "1": _ho("pinch", "horizontal", turned=True),
+        "2": _ho("pinch", "up"),                         # a direction isn't a pinch facing
+        "3": _ho("pinch", "none"),
+        "4": _ho("macro", "none", turned=True),          # macro: turned yes, facing no
+        "5": _ho("jib", "up"),                           # jib: kept in the file, not scored
+        "6": _ho("jug", "vertical"),                     # an axis is only a pinch's
+        "7": _ho("crimp", "right"),
+    }))
+    assert facings == {0: "vertical", 1: "horizontal", 7: "right"}
+    assert turned == {1, 4}
+
+
 def test_orientation_from_labels_empty():
     assert orientation_from_labels(_label_file({})) == ({}, set())
 
@@ -581,9 +584,13 @@ def test_facings_from_result():
         entry(5, "crimp", None),
         entry(6, "crimp"),
         entry(7, None, None),
+        entry(8, "pinch", "vertical"),      # slice 4a: axes are accepted
+        entry(9, "pinch", "horizontal"),
+        entry(10, "pinch", "diagonal"),
     ]}
     assert facings_from_result(result) == {
         0: "up-left", 1: "none", 2: None, 3: None, 4: None, 5: None, 6: None, 7: None,
+        8: "vertical", 9: "horizontal", 10: None,
     }
     assert facings_from_result({"types": []}) == {}
 
@@ -605,6 +612,16 @@ def test_facings_from_result():
     ("up", None, 0, 0),
     ("none", None, 0, 0),
     ("up", "missing", 0, 0),
+    # Slice 4a: an axis matches only the same axis; within 45 is exact only.
+    ("vertical", "vertical", 1, 1),
+    ("horizontal", "horizontal", 1, 1),
+    ("vertical", "horizontal", 0, 0),
+    ("vertical", "up", 0, 0),
+    ("horizontal", "right", 0, 0),
+    ("vertical", "none", 0, 0),
+    ("up", "vertical", 0, 0),
+    ("none", "horizontal", 0, 0),
+    ("vertical", None, 0, 0),
 ])
 def test_score_facing_single_hold(truth_f, pred_f, exact, within):
     pred = {} if pred_f == "missing" else {1: pred_f}

@@ -8,7 +8,7 @@ Decisions; the tests check the two match).
 """
 
 #Order matters only for display; mirrors docs/hold_types.md.
-HOLD_TYPES = ("jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other")
+HOLD_TYPES = ("jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume")
 
 #One line each. Shown to the classifier and, for the picked holds' types, to
 #the coaching LLM.
@@ -19,10 +19,9 @@ HOLD_TYPE_DEFINITIONS = {
     "sloper": "Rounded, with no positive edge. Held by friction and an open hand.",
     "pinch": "Gripped by squeezing between thumb and fingers.",
     "pocket": "A hole that takes 1–3 fingers.",
-    "macro": "A big hold with no single use or grip: it can be held in several ways and places, so it's ambiguous. Usually fibreglass. It's a hold, not a volume.",
-    "jib": "A small hold, generally with no grip surface, used by pushing against it with body position (usually as a foot). Includes tiny screw-on chips.",
+    "macro": "A big hold whose use is ambiguous: it may be gripped in several places, mounted, or moved round using all its faces. Usually fibreglass. It's a hold, not a volume.",
+    "jib": "A small hold, generally with no grip surface, used by pushing against it with body position. Includes tiny screw-on chips.",
     "volume": "A large shape bolted to the wall, with other holds bolted onto it. Not gripped as a hold itself.",
-    "other": "Anything that isn't one of the types above (e.g. a feature with no clear grip type).",
 }
 
 MACRO_VS_VOLUME = (
@@ -43,17 +42,39 @@ FACINGS = ("up", "up-right", "right", "down-right", "down", "down-left", "left",
 
 FACING_DEFINITIONS = {
     "up": "The usable side faces up: pulled down, the usual way.",
-    "up-right": "The usable side faces up and to the right (about 1:30 on a clock): pulled down and to the left.",
+    "up-right": "The usable side faces up and to the right (about 2 o'clock): pulled down and to the left.",
     "right": "The usable side faces right: a sidepull or a gaston, depending on the hand.",
     "down-right": "The usable side faces down and to the right: an undercling pulled up and to the left.",
     "down": "The usable side faces down: an undercling, pulled up.",
     "down-left": "The usable side faces down and to the left: an undercling pulled up and to the right.",
     "left": "The usable side faces left: a sidepull or a gaston, depending on the hand.",
-    "up-left": "The usable side faces up and to the left (about 10:30 on a clock): pulled down and to the right.",
-    "none": "No single direction: usable from several sides (most pinches and macros) or only stood on (jibs). "
-            "A volume is always none.",
+    "up-left": "The usable side faces up and to the left (about 10 o'clock): pulled down and to the right.",
+    "none": "No single direction: usable equally from several sides. A macro or a volume is always none.",
 }
 
 FACING_BETWEEN = "a hold that faces between two of these directions gets the nearest one."
 
 FACING_VOLUMES = "always none. A volume's faces point many ways, and the holds bolted onto it carry the direction."
+
+FACING_MACROS = "always none. A macro's use is too ambiguous for one direction."
+
+#A pinch's facing is the axis it's squeezed along, not one of FACINGS
+#(human, 2026-12-11).
+FACING_PINCHES = "a pinch gets an axis instead of a direction: vertical or horizontal. A diagonal pinch gets the nearer axis."
+
+PINCH_AXES = ("vertical", "horizontal")
+
+PINCH_AXIS_DEFINITIONS = {
+    "vertical": "The two squeezed sides are the top and the bottom.",
+    "horizontal": "The two squeezed sides are the left and the right.",
+}
+
+
+def facing_allowed(hold_type: str, facing: str) -> bool:
+    """The facing rules by type: a pinch takes an axis, a macro or volume only
+    none, any other type one of FACINGS."""
+    if hold_type == "pinch":
+        return facing in PINCH_AXES
+    if hold_type in ("macro", "volume"):
+        return facing == "none"
+    return facing in FACINGS

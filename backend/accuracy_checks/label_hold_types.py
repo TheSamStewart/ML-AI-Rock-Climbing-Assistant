@@ -2,11 +2,12 @@
 (#43, slice 2). The labels are the answer key eval_hold_type.py scores the
 classifiers against. Not used by the API.
 
-Two passes (see the issue spec, "Contracts: slice 2, labelling"):
-  pass 1  pre-filled with Haiku's answers; you confirm or correct each one.
-          Writes field_captures/<capture>/hold_types.json
-  pass 2  blind (no Haiku answers shown), a few days later, on ~3 captures.
-          Writes field_captures/<capture>/hold_types_2.json
+Pre-filled with Haiku's answers; you confirm or correct each one. Writes
+field_captures/<capture>/hold_types.json (the blind second pass was dropped,
+spec Decisions, "Slice 2 labelling").
+
+field_captures/relabel.json, when present, lists holds to label again after a
+rule change ({"<capture>": [ids]}); the page then offers just those holds.
 
 Each hold gets a type as mounted and a facing (docs/hold_types.md), plus a
 "turned" tick when its type as mounted isn't what its shape suggests. Facing
@@ -15,7 +16,7 @@ is never pre-filled.
 Every answer is saved straight away, so you can close the page and carry on
 later. The server listens on 127.0.0.1 only and uses no extra packages.
 
-Pass 1's pre-fill comes from eval_hold_type's saved answers (default: the temp
+The pre-fill comes from eval_hold_type's saved answers (default: the temp
 folder it writes to). Run that first if they're missing:
   uv run python -m accuracy_checks.eval_hold_type --parallel 5
 
@@ -36,13 +37,14 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 from PIL import Image, ImageDraw, ImageOps
 
+from accuracy_checks.hold_type_metrics import RESHOTS
 from wall_analysis.hold_type_defs import (
-    AS_MOUNTED, FACING_BETWEEN, FACING_DEFINITIONS, FACING_VOLUMES, FACINGS, HOLD_TYPE_DEFINITIONS, HOLD_TYPES,
-    MACRO_VS_VOLUME,
+    AS_MOUNTED, FACING_BETWEEN, FACING_DEFINITIONS, FACING_MACROS, FACING_PINCHES, FACING_VOLUMES, FACINGS,
+    HOLD_TYPE_DEFINITIONS, HOLD_TYPES, MACRO_VS_VOLUME, PINCH_AXES, PINCH_AXIS_DEFINITIONS, facing_allowed,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,12 +52,10 @@ CAPTURES = ROOT / "backend" / "field_captures"
 DEFAULT_PREFILL = Path(tempfile.gettempdir()) / "eval_hold_type"
 ASSET_CACHE = Path(tempfile.gettempdir()) / "label_hold_types"
 
-PASS_FILES = {1: "hold_types.json", 2: "hold_types_2.json"}
+LABEL_FILE = "hold_types.json"
+RELABEL_FILE = CAPTURES / "relabel.json"
 FLAGS = ("unclear", "not_a_hold")
 LABELLED_CLASSES = ("HOLD", "VOLUME")
-#Suggested for the blind second pass: a mid-size wall, one with no volumes,
-#and the busiest (spec Decisions, "Slice 2 labelling").
-DOUBLE_LABEL = ("173154", "174106", "174447")
 PREFILL_MODEL = "claude-haiku-5-5"
 
 #The human sees more of the surroundings than Haiku's 25% padding, and a
@@ -114,12 +114,12 @@ def validate_holds(holds: dict, ids: list[int]) -> dict:
             if t2 == t:
                 raise ValueError(f"hold {i}: type2 equals type")
         if facing is not None:
-            if facing not in FACINGS:
+            if facing not in FACINGS and facing not in PINCH_AXES:
                 raise ValueError(f"hold {i}: unknown facing {facing!r}")
             if t is None:
                 raise ValueError(f"hold {i}: facing without a type")
-            if t == "volume" and facing != "none":
-                raise ValueError(f"hold {i}: a volume's facing is none")
+            if not facing_allowed(t, facing):
+                raise ValueError(f"hold {i}: facing {facing!r} isn't allowed for a {t}")
         if not isinstance(turned, bool):
             raise ValueError(f"hold {i}: turned must be true or false")
         if turned and t is None:
@@ -134,9 +134,10 @@ def validate_holds(holds: dict, ids: list[int]) -> dict:
 
 
 def _done(h: dict) -> bool:
-    """A type and a facing, or a flag. Holds from files written before facing
-    existed have no facing, so they aren't done until they get one."""
-    return (h.get("type") is not None and h.get("facing") is not None) or h.get("flag") is not None
+    """A type and a facing allowed for it, or a flag. Holds from files written
+    before facing existed, or before a rule changed (a pinch's axis, 2026-12-11),
+    aren't done until they get one."""
+    return (h.get("type") is not None and facing_allowed(h["type"], h.get("facing"))) or h.get("flag") is not None
 
 
 def is_complete(holds: dict) -> bool:
@@ -157,16 +158,13 @@ def load_prefill(result_path: Path, ids: list[int]) -> dict[int, str | None]:
     return {i: found.get(i) for i in ids}
 
 
-def new_label_file(capture: str, pass_no: int, ids: list[int], prefill: dict[int, str | None]) -> dict:
-    """A fresh label file. Pass 2 is blind, so it never carries a pre-fill."""
-    if pass_no == 2:
-        prefill = {}
+def new_label_file(capture: str, ids: list[int], prefill: dict[int, str | None]) -> dict:
+    """A fresh label file, with the pre-fill copied in."""
     pre = {i: prefill.get(i) for i in ids}
     holds = {str(i): {**_empty_hold(), "prefill": pre[i]} for i in ids}
     prefilled = any(v is not None for v in pre.values())
     return {
         "capture": capture,
-        "pass": pass_no,
         "prefilled": prefilled,
         "prefill_model": PREFILL_MODEL if prefilled else None,
         "updated_at": _now(),
@@ -200,7 +198,8 @@ def _now() -> str:
 def capture_folders(root: Path = CAPTURES) -> dict[str, Path]:
     """Capture name -> folder, for folders with a capture.json. This set is
     the only thing the server accepts as a capture name."""
-    return {p.name: p for p in sorted(root.iterdir()) if p.is_dir() and (p / "capture.json").exists()}
+    return {p.name: p for p in sorted(root.iterdir())
+            if p.is_dir() and (p / "capture.json").exists() and p.name not in RESHOTS}
 
 
 def _detections(folder: Path) -> list[dict]:
@@ -214,29 +213,38 @@ def _read_label_file(path: Path) -> dict | None:
         return None
 
 
-def open_label_file(folder: Path, pass_no: int, prefill_dir: Path) -> dict:
-    """The capture's label file for this pass, created (with the pre-fill
-    copied in, for pass 1) the first time it's opened."""
-    path = folder / PASS_FILES[pass_no]
+def open_label_file(folder: Path, prefill_dir: Path) -> dict:
+    """The capture's label file, created (with the pre-fill copied in) the
+    first time it's opened."""
+    path = folder / LABEL_FILE
     ids = label_ids(_detections(folder))
     with _save_lock:
         data = _read_label_file(path)
         if data is None:
             prefill = load_prefill(prefill_dir / folder.name / "result.json", ids)
-            data = new_label_file(folder.name, pass_no, ids, prefill)
+            data = new_label_file(folder.name, ids, prefill)
             write_atomic(path, data)
     return data
 
 
-def progress(folder: Path, pass_no: int) -> dict | None:
-    data = _read_label_file(folder / PASS_FILES[pass_no])
+def progress(folder: Path, only: list[int] | None = None) -> dict | None:
+    """Done and total holds, over `only` when given (the relabel list)."""
+    data = _read_label_file(folder / LABEL_FILE)
     if data is None:
         return None
     holds = data.get("holds") or {}
+    if only is not None:
+        holds = {k: h for k, h in holds.items() if int(k) in only}
     done = sum(1 for h in holds.values() if _done(h))
     #Worked out, not read from the file: an older file says complete before
     #its holds have a facing.
     return {"done": done, "total": len(holds), "complete": done == len(holds)}
+
+
+def relabel_ids(root: Path = CAPTURES) -> dict[str, list[int]]:
+    """{capture: [ids]} from relabel.json; {} when there's no list."""
+    data = _read_label_file(root / RELABEL_FILE.name)
+    return {k: [int(i) for i in v] for k, v in (data or {}).items()}
 
 
 # ----------------------------------------------------------------------- images
@@ -301,7 +309,8 @@ def build_assets(folder: Path, dest: Path) -> dict[str, list[float]]:
 _IMAGE_NAME = re.compile(r"^(crop_\d+|context)\.jpg$")
 
 
-def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
+def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path, root: Path = CAPTURES):
+    """`root` is the folder whose relabel.json lists holds to label again."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  #quiet: one line per save is enough
             pass
@@ -319,47 +328,41 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
         def _json(self, status: int, obj) -> None:
             self._send(status, json.dumps(obj).encode(), "application/json")
 
-        def _capture_and_pass(self, name: str, query: dict) -> tuple[Path, int] | None:
+        def _capture(self, name: str) -> Path | None:
             folder = captures.get(name)
-            pass_raw = (query.get("pass") or ["1"])[0]
-            if folder is None or pass_raw not in ("1", "2"):
-                self._json(HTTPStatus.NOT_FOUND, {"error": "unknown capture or pass"})
-                return None
-            return folder, int(pass_raw)
+            if folder is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "unknown capture"})
+            return folder
 
         def do_GET(self):
             url = urlparse(self.path)
-            query = parse_qs(url.query)
             parts = [p for p in url.path.split("/") if p]
             try:
                 if not parts:
                     self._send(HTTPStatus.OK, PAGE.encode(), "text/html; charset=utf-8")
                 elif parts == ["api", "captures"]:
                     rows = []
+                    relabel = relabel_ids(root)
                     for name, folder in captures.items():
                         rows.append({
                             "name": name,
                             "holds": len(label_ids(_detections(folder))),
-                            "pass1": progress(folder, 1),
-                            "pass2": progress(folder, 2),
-                            "suggested_pass2": any(s in name for s in DOUBLE_LABEL),
+                            "progress": progress(folder),
+                            "relabel": progress(folder, relabel[name]) if name in relabel else None,
                             "has_prefill": (prefill_dir / name / "result.json").exists(),
                         })
                     self._json(HTTPStatus.OK, {"captures": rows})
                 elif len(parts) == 3 and parts[:2] == ["api", "capture"]:
-                    found = self._capture_and_pass(parts[2], query)
-                    if found is None:
+                    folder = self._capture(parts[2])
+                    if folder is None:
                         return
-                    folder, pass_no = found
                     boxes = build_assets(folder, cache / folder.name)
-                    data = open_label_file(folder, pass_no, prefill_dir)
-                    if pass_no == 2:  #blind: never send a pre-fill
-                        for h in data["holds"].values():
-                            h["prefill"] = None
+                    data = open_label_file(folder, prefill_dir)
                     dets = {str(d["id"]): d for d in _detections(folder)}
                     self._json(HTTPStatus.OK, {
                         "file": data,
                         "ids": label_ids(list(dets.values())),
+                        "relabel_ids": relabel_ids(root).get(folder.name, []),
                         "boxes": boxes,
                         "classes": {k: dets[k]["class_name"] for k in boxes},
                         "types": list(HOLD_TYPES),
@@ -370,6 +373,10 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
                         "as_mounted": AS_MOUNTED,
                         "facing_between": FACING_BETWEEN,
                         "facing_volumes": FACING_VOLUMES,
+                        "facing_macros": FACING_MACROS,
+                        "facing_pinches": FACING_PINCHES,
+                        "pinch_axes": list(PINCH_AXES),
+                        "pinch_axis_definitions": PINCH_AXIS_DEFINITIONS,
                     })
                 elif len(parts) == 3 and parts[0] == "img" and parts[1] in captures and _IMAGE_NAME.match(parts[2]):
                     path = cache / parts[1] / parts[2]
@@ -395,10 +402,9 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
             if len(parts) != 3 or parts[:2] != ["api", "save"]:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
                 return
-            found = self._capture_and_pass(parts[2], parse_qs(url.query))
-            if found is None:
+            folder = self._capture(parts[2])
+            if folder is None:
                 return
-            folder, pass_no = found
             try:
                 body = json.loads(raw or b"{}")
                 ids = label_ids(_detections(folder))
@@ -406,7 +412,7 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
             except (ValueError, AttributeError) as e:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
                 return
-            path = folder / PASS_FILES[pass_no]
+            path = folder / LABEL_FILE
             with _save_lock:
                 existing = _read_label_file(path)
                 if existing is None:
@@ -414,7 +420,7 @@ def make_handler(captures: dict[str, Path], prefill_dir: Path, cache: Path):
                     return
                 data = merge_answers(existing, answers)
                 write_atomic(path, data)
-            self._json(HTTPStatus.OK, progress(folder, pass_no))
+            self._json(HTTPStatus.OK, progress(folder))
 
     return Handler
 
@@ -430,7 +436,7 @@ def main() -> None:
     captures = capture_folders()
     missing = [n for n in captures if not (args.prefill / n / "result.json").exists()]
     if missing:
-        print(f"No Haiku answers for {len(missing)} capture(s); pass 1 on those starts blank. "
+        print(f"No Haiku answers for {len(missing)} capture(s); those start blank. "
               "Run accuracy_checks.eval_hold_type first to pre-fill them.")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(captures, args.prefill, ASSET_CACHE))
     url = f"http://127.0.0.1:{args.port}/"
@@ -520,29 +526,33 @@ async function index() {
   app.innerHTML = '<header><h1>Hold labelling</h1></header><main>Loading…</main>';
   const {captures} = await api("/api/captures");
   const total = captures.reduce((a, c) => a + c.holds, 0);
-  const done = captures.reduce((a, c) => a + (c.pass1 ? c.pass1.done : 0), 0);
-  app.innerHTML = `<header><h1>Hold labelling</h1><span class="muted">pass 1: ${done}/${total} holds</span></header><main>
-  <p>Each hold gets a <b>type as mounted</b> (the grip a hand uses on it where it's bolted) and a <b>facing</b> (Q W E / A S D / Z X C, laid out like the directions; S = none; a volume is always none). Tick <b>turned</b> (T) when that type isn't what its shape suggests.<br>
-  <b>Pass 1</b>: label every capture. Haiku's type is outlined in orange; press <kbd>Enter</kbd> if it's right, or the key for the right type. Facing is never pre-filled.<br>
-  <b>Pass 2</b>: in a few days, label the ★ captures again. It's blind (no guesses shown) and doesn't look at pass 1.</p>
-  <table><tr><th>Capture</th><th>Holds</th><th>Pass 1 (pre-filled)</th><th></th><th>Pass 2 (blind)</th><th></th></tr>
+  const done = captures.reduce((a, c) => a + (c.progress ? c.progress.done : 0), 0);
+  // The relabel list (relabel.json): holds to label again after a rule change.
+  const todo = captures.filter(c => c.relabel && !c.relabel.complete);
+  if (params.get("relabel") && todo.length) { go(todo[0].name, true); return; }
+  const left = todo.reduce((a, c) => a + c.relabel.total - c.relabel.done, 0);
+  app.innerHTML = `<header><h1>Hold labelling</h1><span class="muted">${done}/${total} holds</span></header><main>
+  ${left ? `<p class="done"><b>${left} hold${left === 1 ? "" : "s"} to label again</b> after a rule change.
+    <button onclick="go('${esc(todo[0].name)}', true)">Relabel them</button></p>` : ""}
+  <p>Each hold gets a <b>type as mounted</b> (the grip a hand uses on it where it's bolted) and a <b>facing</b> (Q W E / A S D / Z X C, laid out like the directions; S = none; a macro or volume is always none; a pinch gets an axis, V or H). Tick <b>turned</b> (T) when that type isn't what its shape suggests.<br>
+  Haiku's type is outlined in orange; press <kbd>Enter</kbd> if it's right, or the key for the right type. Facing is never pre-filled.</p>
+  <table><tr><th>Capture</th><th>Holds</th><th>Labelled</th><th></th></tr>
   ${captures.map(c => `<tr>
-    <td>${esc(c.name)}${c.has_prefill ? "" : ' <span class="pill" title="No Haiku answers found: pass 1 starts blank">no pre-fill</span>'}</td>
+    <td>${esc(c.name)}${c.has_prefill ? "" : ' <span class="pill" title="No Haiku answers found: it starts blank">no pre-fill</span>'}</td>
     <td>${c.holds}</td>
-    <td>${bar(c.pass1)}</td><td><button onclick="go('${esc(c.name)}',1)">${c.pass1 && c.pass1.done ? "Continue" : "Label"}</button></td>
-    <td>${c.suggested_pass2 ? "★ " : ""}${bar(c.pass2)}</td><td><button onclick="go('${esc(c.name)}',2)">Label blind</button></td>
+    <td>${bar(c.progress)}</td><td><button onclick="go('${esc(c.name)}')">${c.progress && c.progress.done ? "Continue" : "Label"}</button></td>
   </tr>`).join("")}</table></main>`;
 }
 
-function go(name, pass) { location.search = `?capture=${encodeURIComponent(name)}&pass=${pass}`; }
+function go(name, relabel) { location.search = `?capture=${encodeURIComponent(name)}${relabel ? "&relabel=1" : ""}`; }
 
 // ------------------------------------------------------------ labelling view
-let S = null;   // {name, pass, ids, holds, prefill, boxes, classes, types, defs, mvv, facings, fdefs, mounted, between, volumes, pos, help}
+let S = null;   // {name, relabel, ids (the holds to step through), all (every id, saved together), holds, prefill, boxes, classes, types, defs, mvv, facings, fdefs, mounted, between, volumes, macros, pinches, axes, adefs, pos, help}
 
-async function label(name, pass) {
+async function label(name, relabel) {
   app.innerHTML = '<header><h1>Hold labelling</h1></header><main>Preparing crops (first open of a capture takes a few seconds)…</main>';
   let d;
-  try { d = await api(`/api/capture/${encodeURIComponent(name)}?pass=${pass}`); }
+  try { d = await api(`/api/capture/${encodeURIComponent(name)}`); }
   catch (e) { app.innerHTML = `<main>Couldn't open ${esc(name)}: ${esc(e.message)} <a href="/">Back</a></main>`; return; }
   const holds = {}, prefill = {};
   for (const id of d.ids) {
@@ -550,23 +560,29 @@ async function label(name, pass) {
     holds[id] = {type: h.type ?? null, type2: h.type2 ?? null, facing: h.facing ?? null, turned: !!h.turned, flag: h.flag ?? null};
     prefill[id] = h.prefill ?? null;
   }
-  S = {name, pass, ids: d.ids, holds, prefill, boxes: d.boxes, classes: d.classes, types: d.types,
+  S = {name, relabel, ids: relabel ? d.ids.filter(id => d.relabel_ids.includes(id)) : d.ids, all: d.ids, holds, prefill, boxes: d.boxes, classes: d.classes, types: d.types,
        defs: d.definitions, mvv: d.macro_vs_volume, facings: d.facings, fdefs: d.facing_definitions,
-       mounted: d.as_mounted, between: d.facing_between, volumes: d.facing_volumes, pos: 0, help: false};
+       mounted: d.as_mounted, between: d.facing_between, volumes: d.facing_volumes, macros: d.facing_macros,
+       pinches: d.facing_pinches, axes: d.pinch_axes, adefs: d.pinch_axis_definitions, pos: 0, help: false};
   const first = S.ids.findIndex(id => !labelled(id));
   S.pos = first < 0 ? 0 : first;
   render();
 }
 
-const labelled = id => (S.holds[id].type !== null && S.holds[id].facing !== null) || S.holds[id].flag !== null;
-const complete = h => h.type !== null && h.facing !== null;
+// The facing rules by type (docs/hold_types.md; hold_type_defs.facing_allowed).
+const NONE_ONLY = ["macro", "volume"];
+const allowed = (t, f) => t === "pinch" ? S.axes.includes(f) : NONE_ONLY.includes(t) ? f === "none" : S.facings.includes(f);
+const complete = h => h.type !== null && allowed(h.type, h.facing);
+const labelled = id => complete(S.holds[id]) || S.holds[id].flag !== null;
 // Keys laid out as the directions they mean, S (the centre) = none; insertion
 // order is the on-screen 3x3 grid.
 const FACING_KEYS = {q: "up-left", w: "up", e: "up-right", a: "left", s: "none", d: "right",
                      z: "down-left", x: "down", c: "down-right"};
 const ARROW = {"up-left": "↖", up: "↑", "up-right": "↗", left: "←", none: "•", right: "→",
                "down-left": "↙", down: "↓", "down-right": "↘"};
-const keyOfFacing = f => Object.keys(FACING_KEYS).find(k => FACING_KEYS[k] === f).toUpperCase();
+const AXIS_KEYS = {v: "vertical", h: "horizontal"};
+const AXIS_ARROW = {vertical: "↕", horizontal: "↔"};
+const keyOfFacing = f => Object.keys({...FACING_KEYS, ...AXIS_KEYS}).find(k => ({...FACING_KEYS, ...AXIS_KEYS})[k] === f).toUpperCase();
 const keyOf = i => String((i + 1) % 10);   // types 0..9 -> keys 1..9, 0
 
 function render() {
@@ -576,11 +592,13 @@ function render() {
   app.innerHTML = `<header>
     <a href="/">← All captures</a>
     <h1>${esc(S.name)}</h1>
-    <span class="pill">pass ${S.pass}${S.pass === 2 ? " · blind" : ""}</span>
+${S.relabel ? '<span class="pill">relabel</span>' : ""}
     <span>hold <b>${S.pos + 1}</b> of ${S.ids.length} · id ${id} · ${esc(S.classes[String(id)] || "")}</span>
     <div class="status">${bar({done, total: S.ids.length, complete: all})}<span id="saved" class="muted"></span></div>
   </header><main>
-  ${all ? `<p class="done"><b>This capture is done.</b> <a href="/">Back to the list</a> for the next one. You can still go back and change answers.</p>` : ""}
+  ${all ? (S.relabel
+      ? `<p class="done"><b>These holds are done.</b> <a href="/?relabel=1">Next capture to relabel</a> (or the list, once there are none left).</p>`
+      : `<p class="done"><b>This capture is done.</b> <a href="/">Back to the list</a> for the next one. You can still go back and change answers.</p>`) : ""}
   <div class="views">
     <div class="view"><img src="/img/${encodeURIComponent(S.name)}/crop_${id}.jpg" alt="hold ${id}"></div>
     <div class="view"><div class="ctx"><img src="/img/${encodeURIComponent(S.name)}/context.jpg" alt="whole wall">
@@ -592,6 +610,8 @@ function render() {
     }).join("")}</div>
   <div class="facings"><span class="muted">facing:</span><div class="fgrid">${Object.values(FACING_KEYS).map(f =>
       `<button class="${h.facing === f ? "on" : ""}" onclick="setFacing('${f}')" title="${esc(S.fdefs[f])}"><kbd>${keyOfFacing(f)}</kbd>${ARROW[f]} ${f}</button>`).join("")}</div>
+    <span class="muted">pinch:</span>${S.axes.map(f =>
+      `<button class="${h.facing === f ? "on" : ""}" onclick="setFacing('${f}')" title="${esc(S.adefs[f])}"><kbd>${keyOfFacing(f)}</kbd>${AXIS_ARROW[f]} ${f}</button>`).join("")}
     <button class="${h.turned ? "turned" : ""}" onclick="toggleTurned()" title="The type as mounted isn't what its shape suggests"><kbd>T</kbd>turned${h.turned ? " ✓" : ""}</button>
   </div>
   <div class="flags">
@@ -601,13 +621,13 @@ function render() {
     <button onclick="move(1)"><kbd>→</kbd>next</button>
     <button onclick="nextUnlabelled()"><kbd>Tab</kbd>next unlabelled</button>
     <button onclick="clearHold()"><kbd>Del</kbd>clear</button>
-    <button onclick="S.help=!S.help;render()"><kbd>H</kbd>definitions</button>
+    <button onclick="S.help=!S.help;render()"><kbd>?</kbd>definitions</button>
   </div>
   <p class="muted" style="margin:8px 0 0">
-    <b>Number</b> = type as mounted, <b>Q W E / A S D / Z X C</b> = facing, laid out like the directions (<b>S</b> = no single facing; a volume gets none by itself); once a hold has both it moves on. <b>T</b> first = turned.
+    <b>Number</b> = type as mounted, <b>Q W E / A S D / Z X C</b> = facing, laid out like the directions (<b>S</b> = no single facing; a macro or volume gets none by itself), <b>V / H</b> = a pinch's axis; once a hold has both it moves on. <b>T</b> first = turned.
     <b>Shift+number</b> first = a second type (e.g. a sloping pinch).
     <b>Scroll</b> on a picture to zoom, drag to move, double-click to reset.
-    ${S.pass === 1 ? "<b>Enter</b> = Haiku's guess (orange) is right." : "<b>Enter</b> = keep this answer and move on."}
+    <b>Enter</b> = Haiku's guess (orange) is right.
   </p>
   ${S.help ? `<dl class="help">${S.types.map((t, i) => `<dt>${keyOf(i)} · ${t}</dt><dd>${esc(S.defs[t])}</dd>`).join("")}
     <dt>As mounted</dt><dd>${esc(S.mounted)}</dd>
@@ -615,6 +635,9 @@ function render() {
     ${S.facings.map(f => `<dt>${keyOfFacing(f)} · facing ${f}</dt><dd>${esc(S.fdefs[f])}</dd>`).join("")}
     <dt>In between</dt><dd>${esc(S.between)}</dd>
     <dt>Volumes</dt><dd>${esc(S.volumes)}</dd>
+    <dt>Macros</dt><dd>${esc(S.macros)}</dd>
+    <dt>Pinches</dt><dd>${esc(S.pinches)}</dd>
+    ${S.axes.map(f => `<dt>${keyOfFacing(f)} · pinch ${f}</dt><dd>${esc(S.adefs[f])}</dd>`).join("")}
     <dt>T · turned</dt><dd>The type as mounted isn't the type its shape alone would suggest (e.g. a pinch turned so it climbs like a jug).</dd></dl>` : ""}
   </main>`;
   document.querySelectorAll(".view").forEach(zoomable);
@@ -661,7 +684,9 @@ function save() {
   const holds = {};
   // A second type, facing or turned chosen before the main type stays on the
   // page until the type is pressed; the file never holds them without a type.
-  for (const id of S.ids) {
+  // Every hold is sent, not just the relabel list: the server replaces the
+  // whole file's answers.
+  for (const id of S.all) {
     const h = S.holds[id], typed = h.type !== null;
     holds[id] = {type: h.type, type2: typed ? h.type2 : null, facing: typed ? h.facing : null,
                  turned: typed && h.turned, flag: h.flag};
@@ -670,7 +695,7 @@ function save() {
   saveChain = saveChain.then(async () => {
     const el = () => document.getElementById("saved");
     try {
-      await api(`/api/save/${encodeURIComponent(S.name)}?pass=${S.pass}`, {method: "POST", headers: {"Content-Type": "application/json"}, body});
+      await api(`/api/save/${encodeURIComponent(S.name)}`, {method: "POST", headers: {"Content-Type": "application/json"}, body});
       if (el()) { el().textContent = "saved"; el().className = "muted"; }
     } catch (e) {
       if (el()) { el().textContent = "NOT SAVED: " + e.message; el().className = "err"; }
@@ -687,19 +712,20 @@ function setType(t, second) {
     if (h.type === null) h.pendingSecond = true;   // the main type comes next
     save(); render(); return;
   }
-  // Changing a volume to another type drops the automatic "none", so the hold
-  // waits for a real facing instead of moving on with it.
-  if (h.type === "volume" && t !== "volume") h.facing = null;
+  // A facing the new type doesn't allow is dropped (e.g. a volume's automatic
+  // "none" when it becomes a jug), so the hold waits for a real one.
+  if (NONE_ONLY.includes(h.type) && !NONE_ONLY.includes(t)) h.facing = null;
   h.type = t; h.flag = null;
   if (h.type2 === t) h.type2 = null;
-  if (t === "volume") h.facing = "none";
+  if (NONE_ONLY.includes(t)) h.facing = "none";
+  else if (h.facing !== null && !allowed(t, h.facing)) h.facing = null;
   delete h.pendingSecond;
   save(); complete(h) ? move(1) : render();
 }
 
 function setFacing(f) {
   const h = S.holds[S.ids[S.pos]];
-  if (h.type === "volume" && f !== "none") return;   // a volume's facing is always none
+  if (h.type !== null && !allowed(h.type, f)) return;
   h.facing = f; h.flag = null;
   save(); complete(h) ? move(1) : render();
 }
@@ -722,7 +748,8 @@ function accept() {
     if (!S.prefill[id]) return;              // nothing to accept
     h.type = S.prefill[id];
     if (h.type2 === h.type) h.type2 = null;
-    if (h.type === "volume") h.facing = "none";
+    if (NONE_ONLY.includes(h.type)) h.facing = "none";
+    else if (h.facing !== null && !allowed(h.type, h.facing)) h.facing = null;
     save();
   }
   h.flag !== null || complete(h) ? move(1) : render();
@@ -763,12 +790,13 @@ document.addEventListener("keydown", e => {
   else if (k === "Delete") { e.preventDefault(); clearHold(); }
   else if (k === "u" || k === "U") setFlag("unclear");
   else if (k === "n" || k === "N") setFlag("not_a_hold");
-  else if (k === "h" || k === "H") { S.help = !S.help; render(); }
+  else if (k === "?") { S.help = !S.help; render(); }
   else if (FACING_KEYS[k.toLowerCase()]) setFacing(FACING_KEYS[k.toLowerCase()]);
+  else if (AXIS_KEYS[k.toLowerCase()]) setFacing(AXIS_KEYS[k.toLowerCase()]);
   else if (k === "t" || k === "T") toggleTurned();
 });
 
-if (params.get("capture")) label(params.get("capture"), Number(params.get("pass")) === 2 ? 2 : 1);
+if (params.get("capture")) label(params.get("capture"), params.get("relabel") === "1");
 else index();
 </script></body></html>
 """

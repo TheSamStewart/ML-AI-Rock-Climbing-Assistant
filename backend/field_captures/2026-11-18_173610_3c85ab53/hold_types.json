@@ -49,7 +49,7 @@
   "5": {
    "type": "macro",
    "type2": null,
-   "facing": "up-right",
+   "facing": "none",
    "turned": false,
    "flag": null,
    "prefill": "jug"

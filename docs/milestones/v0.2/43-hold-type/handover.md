@@ -9,18 +9,17 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 1 | Plan 3 end to end: Haiku classifies every hold in the background; types reach the prompt | ✅ Done 2026-11-29 with follow-ups (every hold typed; burst p90 7.6 s, 100% coverage; final review's concerns open, see newest entry) |
 | 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ✅ Done 2026-12-10 (11 walls, 332 typed holds; pass 2 dropped. Type: Sonnet crops 36.7%, Haiku crops 33.1%, Haiku sheets 33.1%. Facing exact: 47.4% / 37.1% / 38.6%; see newest entry) |
 | 3 | Labelling plan: type definitions (jib, macro), as-mounted and facing rules, crop format, automatic vs human labels, sources and licences | ✅ Done 2026-12-10 (full suite passes; reviewer concerns and 3 questions open, see newest entry) |
-| 4 | Dataset and corrected labels: merge field captures, CVAT and licensed public data into `backend/datasets/`; automatic labels; human corrects uncertain and rare types | ☐ To do |
+| 4a | Definitions (pinch axis, no `other`, macro none), merged dataset, DINOv2 v1 trained on CVAT, pre-labels | ✅ Done 2026-12-11 (27,063 holds; field type 52.1% vs Haiku 33.1%; facing below the "always up" baseline; reviewer concerns open, see newest entry) |
+| 4b | Grid review tool (flag only), the human's pass, v2 trained on the corrected data | ☐ To do |
 | 5 | Train the classifier (type and facing): DINOv2 + heads vs YOLO-cls, scored leave-one-wall-out | ☐ To do |
 | 6 | Local classifier in the backend, behind the same interface as Haiku | ☐ To do |
 | 7 | App: show each hold's type | ☐ To do |
 | 8 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
-- **ASK FIRST at the start of the next session (2026-12-11), before `/start-slice 4`:** the three questions and the reviewer fixes in the newest entry (Slice 3):
-  1. Jib, pinch and macro facing: the labels (mostly a direction) or the Facing table ("none")?
-  2. CVAT defaults (Jug, Upward): `flagged` for a sample check in slice 4, instead of `exact`?
-  3. Wording: macro = big with several usable grips; other = no usable grip type; jib without "usually as a foot"?
-  4. OK to make reviewer fixes 3, 4, 6, 7, 8 and 9?
+- **In 4b:** the grid pass (CVAT pinch axes, a quick check of CVAT defaults, Maine edges if wanted, public sets where v1 disagrees).
+- **Final pass, before the last eval:** label 174346 and 174447, the 24 holds on 173154 with no facing, and 174142 #46.
+- ~~Slice 3's questions~~ answered 2026-12-11; ~~relabel 16 holds~~ done 2026-12-11.
 0. ~~**Label the holds** (slice 2): from `backend/`, run `uv run python -m accuracy_checks.label_hold_types`. Do pass 1 (pre-filled) on all 15 captures. A few days later, do pass 2 (blind) on the ★ captures: 173154, 174106 and 174447. **(2026-12-01) Pause labelling until the labeller has the `facing` buttons and "turned" tick box** (spec → Decisions → "Type as mounted, then facing"). Then label type *as mounted*, plus facing, and re-check the 3 captures already done.~~ Done 2026-12-10; pass 2 dropped (spec Decisions → "Slice 2 labelling"). 174346 and 174447 were left unlabelled.
 1. Approve the spec, and confirm the "proposed" decisions in spec Decisions. (Still open.)
 2. ~~Before slice 2: label on sheets~~. Replaced by the labelling page (0).
@@ -59,6 +58,71 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-11 · Slice 4a: definitions, merged dataset, DINOv2 v1
+
+**Status:** Complete, with reviewer concerns open (below). Next: the human reviews, `/checkpoint`, then `/start-slice 4b` (the fixes the human approves go first).
+
+**What changed** (since `e76572d`)
+- `docs/hold_types.md` + `backend/wall_analysis/hold_type_defs.py` (word for word): `other` removed; macro = ambiguous use, facing always none; None row "usable equally from several sides"; clock wording 10 / 2 o'clock; jib without "usually as a foot"; new `PINCH_AXES`, `PINCH_AXIS_DEFINITIONS`, `FACING_PINCHES`, `FACING_MACROS`, `facing_allowed()`.
+- `backend/wall_analysis/hold_type.py`: the prompt has the pinch axes and macro rule; `ANSWER_SCHEMA` facing enum = `FACINGS` + `PINCH_AXES`; `parse_answer` applies `facing_allowed`, macro/volume → `none`.
+- `backend/accuracy_checks/hold_type_metrics.py`: `RESHOTS` (full folder names, shared by the eval, labeller and dataset); `other_rate` gone; facing scoring leaves out volume, macro and jib; axes score exact only.
+- `backend/accuracy_checks/eval_hold_type.py`: uses `metrics.RESHOTS` and prints what it skipped.
+- `backend/accuracy_checks/label_hold_types.py`: facing rules by type; V / H for a pinch's axis, `?` for definitions; **pass 2 removed** (`LABEL_FILE`, no `?pass=`); **relabel list** (`field_captures/relabel.json`, `relabel_ids`, `progress(only=)`, `make_handler(root=)`), with saves still sending every hold. `relabel.json` was deleted once the 16 holds were done.
+- `backend/field_captures/*/hold_types.json`: a one-off migration (9 macros → `none`, 15 pinch facings and the one `other` cleared, one `type2: other` cleared); then the human relabelled the 16 (13 horizontal, 2 vertical pinches; 174106 #0 is now a horizontal pinch).
+- `backend/datasets/cvat/annotations.xml`: the 3 `<owner>` blocks (username, email) stripped.
+- New `backend/training/hold_dataset.py`: `map_class`, `coarse_facing`, `cvat_facing`, `relative_sizes`, `square_crop_box`, `roboflow_stem`, `group_folds`; `main` writes `datasets/merged/holds.jsonl` (not tracked). The duplicate check is a 32×32 thumbnail correlation ≥ 0.97 (an 8×8 hash gave 80 false matches between different walls).
+- New `backend/training/dino.py`: DINOv2 ViT-S/14 embeddings (cached), linear heads for type and coarse facing, 5 folds by photo on CVAT, field score next to Haiku, `prelabels_v1.jsonl`, weights in `backend/models/hold_head_v1.pt`.
+- CVAT `Edge` → rail is `exact` (human): v1 predicted no rails while it was `flagged`.
+- Tests (Tester, from the spec): new `test_hold_dataset.py`; updated `test_hold_type.py`, `test_hold_type_metrics.py`, `test_label_hold_types.py` (pass 2 tests removed, 1 relabel test), `test_worker.py`, `test_main_hold_types.py`. No `test_dino.py` (the contract names no testable function).
+- `spec.md`: contract "slice 4a"; Decisions "Slice 3 follow-ups", "Slice 4 plan", "CVAT `Edge` is a rail, unchecked"; mapping table (Gaston → side, category 0, Edge exact).
+
+**Results**
+- Tests: touched files `-x` → `831 passed, 1 warning`; full suite (`uv run python -m pytest`) → `1509 passed, 28 skipped, 1 xfailed, 0 failed`.
+- Scale, angle, bolts and detection unchanged, so no accuracy checks were run; no app files changed.
+- Merged dataset: 27,063 typed holds (field 332, cvat 3,687, maine 4,000, patrick 13,866, capstone 364, clinbing 4,423; by type: crimp 7,943, jug 7,798, sloper 5,048, pinch 3,470, pocket 1,247, jib 665, rail 430, macro 234, volume 229). No photo shared between sources. Builds in ~40 s.
+- On the 11 field captures (332 holds), final labels:
+
+| | Type (lenient) | Coarse facing (up/side/down/none; no volume, macro, jib, pinch) |
+|---|---|---|
+| DINOv2 v1 (trained on CVAT only) | **52.1%** (≥ 0.8 conf: 67.9% of 165) | 50.5% of 204 |
+| Haiku sheets (saved answers, older prompt) | 33.1% | 62.3% of 204 |
+| Always "up" | – | 80.4% |
+| DINOv2 v1 on CVAT, 5 folds by photo | 49.2% of 3,687 | 55.1% of 2,518 |
+
+- DINOv2 per class on the field captures: jib 75% found (Haiku 0%), crimp 64% (7%), macro 90% (0%), volume 71% (26%), rail 75% found but 35 predicted for 12 real. Pinch and sloper are weak.
+- Haiku `--score-only` on the final labels: type 33.1%, facing exact 34.1% of 220, turned 25.7% of 35 vs 34.0% of 297.
+- Done-when: definitions in code and doc ✅; 16 relabels ✅; merged list with counts, no unknown classes, exclusions and the duplicate check ✅; v1 scored on the field captures and CVAT ✅; pre-labels for every hold ✅.
+
+**Decisions** (recorded in spec: yes): "Slice 3 follow-ups", "Slice 4 plan", "CVAT `Edge` is a rail, unchecked", and the slice 4a contract (pass 2 and the relabel list, size in bolt spacings deferred to slice 6, CVAT pinch facing and `Side` left/right to later passes).
+
+**Questions for the human**
+- **Do the CVAT photos show the same walls as the 2026-11-18 field captures, or each other?** (Reviewer 3.) Re-shots of one wall only correlate at ~0.5 in the duplicate check, so it can't catch them. If a CVAT photo shows a field-capture wall, the field score is inflated. If CVAT photos share walls, the folds should group by wall.
+- **OK to make reviewer fixes 1, 2, 4, 6–9, 11–13 at the start of 4b?**
+
+**Known issues / context for the next session**
+- **Reviewer concerns** (not fixed; need the human's OK):
+  1. Embedding cache keyed by record id (`image#n`, CVAT/COCO by position): re-exported outlines would silently reuse the wrong embeddings. Key by image + box + crop settings.
+  2. The facing head trains on jibs (638 of 641 CVAT jibs are the default `Upward`), macros and volumes (forced `none`): filter training by the scoring rule. Then v1 has no `none` examples at all.
+  3. Possible wall overlap between CVAT and the field captures, or within CVAT (question above).
+  4. Old Haiku pre-fills of `other` (172513 #32, 174106 #28, 174447 #105 and #113, 174933 #9): Enter would set a type the save refuses, and every later save on that capture fails. Null them.
+  5. CVAT `detector_class` comes from the label, so the volume feature gives the answer away on CVAT. Caveat the CVAT volume/macro score, or run the detector on CVAT.
+  6. The duplicate check drops single images, not whole Roboflow groups (none matched; latent).
+  7. `facing_p` is the head's probability even when the rule forced `none`.
+  8. `std + 1e-6` divides a constant feature by 1e-6 at prediction; use std 1 where it's 0.
+  9. No `torch.manual_seed`: runs aren't reproducible.
+  10. No tests for `dino.py` (the Tester needs named functions in the contract).
+  11. Haiku is scored on captures without saved answers as uncovered; its answers come from the older prompt.
+  12. Square crops clipped at a photo edge are stretched to 224×224 (10 CVAT holds > 10% off square). Pad instead.
+  13. CVAT's `occluded` flag (301 shapes) isn't kept.
+  14. Minor: clinbing size read without EXIF rotation; `im.draft` after `exif_transpose` does nothing.
+- **Facing v1 is worse than always answering "up".** The class weights push away from the 80% majority. Slice 5 should report per-direction recall against the "always up" baseline, not just exact accuracy.
+- **Slice 4b starts from:** `holds.jsonl`, `prelabels_v1.jsonl` (`disagrees` per hold), the reviewer fixes. Build the grid tool (flag only: wrong type, wrong direction, outline; flagged holds collected under `backend/datasets/flagged/<flag>/`), the human's pass (CVAT pinch axes, the CVAT defaults check, Maine edges if wanted, public sets where v1 disagrees plus a sample), then v2 on everything.
+- **Final pass, before the last eval:** label 174346 and 174447, the 24 holds on 173154 with no facing (25 before the migration gave its macro `none`), and 174142 #46 (a jug with no facing).
+- DINOv2 comes through `torch.hub` (repo code and weights in `~/.cache/torch/hub`); xFormers warnings on CPU are harmless. Embeddings are cached in `datasets/merged/embeddings_dinov2_vits14.npz`.
+- Held-doc notes for slice 8: `testing.md` should list `test_hold_dataset.py` and the `training/` scripts; `decisions.md` should cover pass 2 removed, the relabel list, the merged dataset, DINOv2 v1 and its numbers, and stripping CVAT owner data.
+
+**Human:** Reviewed: yes · Notes: (2026-12-11) No CVAT photo shows a field-capture wall, and CVAT photos don't share walls with each other, so photo = wall for the folds. All reviewer fixes approved, for the start of 4b.
 
 ### 2026-12-10 · Slice 3: labelling plan, datasets, definitions
 

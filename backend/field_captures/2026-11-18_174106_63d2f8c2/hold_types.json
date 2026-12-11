@@ -3,13 +3,13 @@
  "pass": 1,
  "prefilled": true,
  "prefill_model": "claude-haiku-5-5",
- "updated_at": "2026-12-10T14:41:22+00:00",
+ "updated_at": "2026-12-11T14:26:43+00:00",
  "complete": true,
  "holds": {
   "0": {
-   "type": "other",
+   "type": "pinch",
    "type2": null,
-   "facing": "up-left",
+   "facing": "horizontal",
    "turned": true,
    "flag": null,
    "prefill": "jug"

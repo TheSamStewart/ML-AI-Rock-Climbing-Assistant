@@ -73,7 +73,7 @@
   "8": {
    "type": "macro",
    "type2": null,
-   "facing": "up",
+   "facing": "none",
    "turned": false,
    "flag": null,
    "prefill": "sloper"
@@ -128,8 +128,8 @@
   },
   "15": {
    "type": "macro",
-   "type2": "other",
-   "facing": "up",
+   "type2": null,
+   "facing": "none",
    "turned": false,
    "flag": null,
    "prefill": "jug"

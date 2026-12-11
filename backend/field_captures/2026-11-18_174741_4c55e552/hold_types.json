@@ -33,7 +33,7 @@
   "3": {
    "type": "macro",
    "type2": "jug",
-   "facing": "up",
+   "facing": "none",
    "turned": true,
    "flag": null,
    "prefill": "rail"
@@ -193,7 +193,7 @@
   "23": {
    "type": "macro",
    "type2": null,
-   "facing": "up",
+   "facing": "none",
    "turned": true,
    "flag": null,
    "prefill": "sloper"

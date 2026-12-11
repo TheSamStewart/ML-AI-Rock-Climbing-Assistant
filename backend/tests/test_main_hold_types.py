@@ -39,7 +39,6 @@ pytestmark = pytest.mark.anyio
 # Read at collection time, before conftest's autouse fixture patches it off.
 ENABLED_AT_IMPORT = getattr(api_main, "HOLD_TYPES_ENABLED", "<missing>")
 
-SPEC_TYPES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 

@@ -761,7 +761,7 @@ def test_no_answer_no_label():
 # classification is done; build_route_data passes them on and, when any hold
 # has a type, adds a "hold_types" block explaining the types.
 
-HOLD_TYPE_NAMES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume", "other"]
+HOLD_TYPE_NAMES = ["jug", "crimp", "rail", "sloper", "pinch", "pocket", "macro", "jib", "volume"]  # slice 4a: no "other"
 HOLD_TYPES_DOC = Path(__file__).resolve().parents[2] / "docs" / "hold_types.md"
 
 
@@ -808,7 +808,7 @@ def test_route_data_hold_type_definitions_come_from_the_hold_types_table():
     if not HOLD_TYPES_DOC.exists():
         pytest.skip("docs/hold_types.md not available")
     doc = _doc_definitions()
-    assert set(doc) == set(HOLD_TYPE_NAMES), "the table should list all ten types"
+    assert set(doc) == set(HOLD_TYPE_NAMES), "the table should list all nine types"
 
     definitions = build_route_data(_typed_route())["hold_types"]["definitions"]
 
