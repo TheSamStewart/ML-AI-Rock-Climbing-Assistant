@@ -1,17 +1,20 @@
 """Tests for training/dino.py (#43 slice 4b, the linear heads on DINOv2 embeddings).
 
 Written from docs/milestones/v0.2/43-hold-type/spec.md, "Contracts (for the
-Tester): slice 4b", without reading the implementation. Everything here uses
+Tester): slice 4b", "slice 4b, reviewer fixes" and "... round 2" (the newest
+wins), without
+reading the implementation. Everything here uses
 small made-up feature arrays: DINOv2 and the real datasets are never loaded.
 """
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from training import dino
-from training.hold_dataset import group_folds
+from training import dino, hold_dataset
+from training.hold_dataset import box_key, group_folds
 
 # --- constants -------------------------------------------------------------------
 
@@ -19,6 +22,19 @@ from training.hold_dataset import group_folds
 def test_constants():
     assert dino.COARSE == ("up", "side", "down", "none")
     assert dino.NO_FACING == ("jib", "macro", "volume", "pinch")
+
+
+def test_coarse_lives_in_hold_dataset():
+    assert dino.COARSE is hold_dataset.COARSE
+
+
+def test_version_and_file_names():
+    # Reviewer fixes: each version gets its own pre-label and weights names, and
+    # the embedding cache's name carries the crop settings (fit_square, 224 px, pad 0.15).
+    assert dino.VERSION == "v1b"
+    assert Path(dino.PRELABELS).as_posix().endswith("datasets/merged/prelabels_v1b.jsonl")
+    assert Path(dino.WEIGHTS).as_posix().endswith("models/hold_head_v1b.pt")
+    assert Path(dino.EMBEDDINGS).name == "embeddings_dinov2_vits14_fit224_pad0.15.npz"
 
 
 # --- train_linear / predict ------------------------------------------------------
@@ -95,6 +111,93 @@ def test_train_linear_constant_feature_gets_std_1():
     assert np.isfinite(p).all()
     np.testing.assert_allclose(p.sum(axis=1), 1.0, atol=1e-5)
     assert (p.argmax(axis=1) == y[:5]).all()
+
+
+def _with_column(column):
+    x, y = _clusters([[0, 0], [4, 4]], 20)
+    return np.concatenate([x, np.asarray(column, dtype=np.float32).reshape(-1, 1)], axis=1), y
+
+
+def _std(head):
+    return np.asarray(head["std"], dtype=float).ravel()
+
+
+def test_train_linear_float32_near_constant_feature_gets_std_1():
+    # 1.0 and the next float32 up (1 + 2**-23): a constant in all but rounding,
+    # std ~6e-8 <= 1e-6.
+    column = np.where(np.arange(40) % 2 == 0, np.float32(1.0), np.nextafter(np.float32(1.0), np.float32(2.0)))
+    assert 0 < float(np.std(column.astype(np.float64))) < 1e-6
+    x, y = _with_column(column)
+    head = dino.train_linear(x, y, 2)
+    assert _std(head)[2] == 1.0
+    probe = x[:5].copy()
+    probe[:, 2] = 1.5     # far off in its own units: must not blow up
+    p = dino.predict(head, probe)
+    assert np.isfinite(p).all()
+    np.testing.assert_allclose(p.sum(axis=1), 1.0, atol=1e-5)
+    assert (p.argmax(axis=1) == y[:5]).all()
+
+
+def test_train_linear_float32_rounding_of_a_constant_gets_std_1():
+    # 0.1 isn't exact in float32; a mean of many can land a hair off it.
+    x, y = _with_column(np.full(40, 0.1, dtype=np.float32))
+    assert _std(dino.train_linear(x, y, 2))[2] == 1.0
+
+
+@pytest.mark.parametrize("spread", [5e-7, 2e-7, 1e-7])
+def test_train_linear_std_at_or_below_threshold_gets_std_1(spread):
+    column = np.where(np.arange(40) % 2 == 0, -spread, spread)
+    x, y = _with_column(column)
+    assert _std(dino.train_linear(x, y, 2))[2] == 1.0
+
+
+@pytest.mark.parametrize("spread", [1e-3, 1e-5, 0.5])
+def test_train_linear_small_real_std_is_kept(spread):
+    # Alternating ±spread around 0: std is spread (ddof 0) or a hair more (ddof 1).
+    column = np.where(np.arange(40) % 2 == 0, -spread, spread)
+    x, y = _with_column(column)
+    std = _std(dino.train_linear(x, y, 2))
+    assert std[2] == pytest.approx(spread, rel=0.03)
+    assert std[2] != 1.0
+
+
+# Round 2: the floor is relative, std <= 1e-6 * max(1, |mean|) gets std 1.
+
+
+@pytest.mark.parametrize("value", [123.456, 7.1234, -98765.4, 0.1])
+def test_train_linear_constant_column_gets_std_1_whatever_its_value(value):
+    # float32 rounding gives a constant column like 123.456 a std of ~1e-5,
+    # above an absolute 1e-6 floor but under 1e-6 * |mean|.
+    x, y = _with_column(np.full(40, value, dtype=np.float32))
+    head = dino.train_linear(x, y, 2)
+    assert _std(head)[2] == 1.0
+    probe = x[:5].copy()
+    probe[:, 2] = value + 1.0
+    p = dino.predict(head, probe)
+    assert np.isfinite(p).all()
+    np.testing.assert_allclose(p.sum(axis=1), 1.0, atol=1e-5)
+    assert (p.argmax(axis=1) == y[:5]).all()
+
+
+@pytest.mark.parametrize("mean, spread", [(1e4, 5e-3), (-5000.0, 1e-3), (300.0, 2e-4)])
+def test_train_linear_spread_under_the_relative_floor_gets_std_1(mean, spread):
+    # std ~spread: above 1e-6 but at most 1e-6 * |mean|.
+    column = np.where(np.arange(40) % 2 == 0, mean - spread, mean + spread).astype(np.float32)
+    assert 1e-6 < float(np.std(column.astype(np.float64))) <= 1e-6 * abs(mean)
+    x, y = _with_column(column)
+    assert _std(dino.train_linear(x, y, 2))[2] == 1.0
+
+
+@pytest.mark.parametrize("mean, spread", [(1000.0, 0.01), (-2000.0, 0.05), (50.0, 1e-3), (1e5, 0.5)])
+def test_train_linear_real_feature_with_a_large_mean_keeps_its_std(mean, spread):
+    # std ~spread > 1e-6 * |mean|: a real feature, kept.
+    column = np.where(np.arange(40) % 2 == 0, mean - spread, mean + spread).astype(np.float32)
+    true_std = float(np.std(column.astype(np.float64)))
+    assert true_std > 1e-6 * abs(mean)
+    x, y = _with_column(column)
+    std = _std(dino.train_linear(x, y, 2))
+    assert std[2] == pytest.approx(true_std, rel=0.03)
+    assert std[2] != 1.0
 
 
 def test_predict_rows_sum_to_one():
@@ -340,3 +443,72 @@ def test_features_are_embedding_log_size_and_volume_flag():
     ])
     assert f.shape == (3, 6)
     np.testing.assert_allclose(f, expected, atol=1e-6)
+
+
+# --- embed's cache (round 2) -----------------------------------------------------
+# The cache is an npz with "ids" (box_key strings) and "emb" (n, 384), as the
+# developer gave it. With every crop cached, embed needs no photo and no model.
+
+
+def _embed_records():
+    rows = [
+        ("cvat", "datasets/cvat/images/a.jpg", [1.0, 2.0, 30.0, 40.0], None),
+        ("cvat", "datasets/cvat/images/a.jpg", [50.0, 60.0, 90.0, 99.5], None),
+        ("maine", "datasets/maine/train/IMG_1_jpg.rf.abc.jpg", [5.0, 5.0, 25.0, 45.0], None),
+        ("field", "field_captures/2026-11-18_000000_aaaa/photo.jpg", [100.0, 100.0, 140.0, 130.0], 3),
+    ]
+    records = []
+    for source, image, box, det in rows:
+        rid = f"{image}#{det}" if det is not None else box_key(image, box)
+        records.append({"id": rid, "source": source, "image": image, "box": box,
+                        "rel_size": 1.0, "detector_class": "HOLD"})
+    return records
+
+
+@pytest.fixture
+def no_dinov2(monkeypatch):
+    torch = pytest.importorskip("torch")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("embed loaded DINOv2 although every crop was cached")
+
+    monkeypatch.setattr(torch.hub, "load", refuse)
+
+
+def test_embed_with_everything_cached_uses_the_cache_and_deletes_other_caches(tmp_path, monkeypatch, no_dinov2):
+    cache = tmp_path / Path(dino.EMBEDDINGS).name
+    monkeypatch.setattr(dino, "EMBEDDINGS", type(dino.EMBEDDINGS)(cache))
+    records = _embed_records()
+    keys = [box_key(r["image"], r["box"]) for r in records]
+    stale = ["datasets/cvat/images/gone.jpg#0.0,0.0,1.0,1.0", "datasets/patrick/x.jpg#3.0,4.0,5.0,6.0"]
+    cached_ids = [*keys[::-1], *stale]          # another order, plus crops no longer used
+    emb = np.random.default_rng(0).normal(size=(len(cached_ids), 384)).astype(np.float32)
+    np.savez(cache, ids=np.array(cached_ids), emb=emb)
+    row = {k: emb[i] for i, k in enumerate(cached_ids)}
+
+    other_settings = [tmp_path / "embeddings_dinov2_vits14_sq224.npz",
+                      tmp_path / "embeddings_dinov2_vits14_fit192_pad0.1.npz"]
+    unrelated = [tmp_path / "embeddings_dinov2_vitb14_sq224.npz", tmp_path / "other.npz",
+                 tmp_path / "embeddings_dinov2_vits14_notes.txt"]
+    elsewhere = tmp_path / "sub" / "embeddings_dinov2_vits14_sq224.npz"
+    elsewhere.parent.mkdir()
+    for p in [*other_settings, *unrelated, elsewhere]:
+        if p.suffix == ".npz":
+            np.savez(p, ids=np.array(keys[:1]), emb=emb[:1])
+        else:
+            p.write_text("x")
+
+    out = np.asarray(dino.embed(records))
+
+    assert out.shape == (len(records), 384)
+    np.testing.assert_allclose(out, np.stack([row[k] for k in keys]), rtol=1e-6)
+    for p in other_settings:
+        assert not p.exists(), f"{p.name}: a cache made with other crop settings is deleted"
+    for p in [*unrelated, elsewhere]:
+        assert p.exists(), p
+    # The cache now holds only these records' crops.
+    with np.load(cache) as z:
+        ids = [str(i) for i in z["ids"]]
+        assert sorted(ids) == sorted(keys)
+        for i, k in enumerate(ids):
+            np.testing.assert_allclose(z["emb"][i], row[k], rtol=1e-6)

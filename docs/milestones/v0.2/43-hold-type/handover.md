@@ -10,7 +10,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 2 | The eval set (human labels) and `eval_hold_type.py`; Plan 3 baseline | ✅ Done 2026-12-10 (11 walls, 332 typed holds; pass 2 dropped. Type: Sonnet crops 36.7%, Haiku crops 33.1%, Haiku sheets 33.1%. Facing exact: 47.4% / 37.1% / 38.6%; see newest entry) |
 | 3 | Labelling plan: type definitions (jib, macro), as-mounted and facing rules, crop format, automatic vs human labels, sources and licences | ✅ Done 2026-12-10 (full suite passes; reviewer concerns and 3 questions open, see newest entry) |
 | 4a | Definitions (pinch axis, no `other`, macro none), merged dataset, DINOv2 v1 trained on CVAT, pre-labels | ✅ Done 2026-12-11 (27,063 holds; field type 52.1% vs Haiku 33.1%; facing below the "always up" baseline; reviewer concerns open, see newest entry) |
-| 4b | Reviewer fixes, grid review page (flag) and fix view, export of flagged holds | ✅ Done 2026-12-11 (v1 retrained: field type 50.3%, CVAT 48.9%; reviewer concerns open, see newest entry) |
+| 4b | Reviewer fixes, grid review page (flag) and fix view, export of flagged holds | ✅ Done 2026-12-11 (v1 retrained: field type 50.3%, CVAT 48.9%). Follow-up 2026-12-16: all 12 reviewer concerns fixed, then the second review's 10; v1b retrain pending on the dev PC (see newest entry) |
 | 4c | The human's review pass, then v2 trained on the corrected data, public sources added one at a time | ☐ To do |
 | 5 | Train the classifier (type and facing): DINOv2 + heads vs YOLO-cls, scored leave-one-wall-out | ☐ To do |
 | 6 | Local classifier in the backend, behind the same interface as Haiku | ☐ To do |
@@ -18,6 +18,7 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 | 8 | Coaching check (AC 7) and docs | ☐ To do |
 
 **Needs from the human:**
+- **Next (2026-12-16):** `/checkpoint`. Then, on the dev PC, run the rebuild, re-embed and v1b retrain (newest entry, "Run order"), then the review pass.
 - **Before 4c:** the review pass with `training.review_grid` (CVAT grid, 130 CVAT pinch axes, wrong-type fixes, 250-hold sample per public source); see the 4b entry.
 - **Final pass, before the last eval:** label 174346 and 174447, the 24 holds on 173154 with no facing, and 174142 #46.
 - ~~Slice 3's questions~~ answered 2026-12-11; ~~relabel 16 holds~~ done 2026-12-11.
@@ -59,6 +60,77 @@ Slice status and the slice log for this issue. The contract is in `spec.md`; the
 </details>
 
 ## Slice log (newest first)
+
+### 2026-12-16 · Slice 4b follow-up: all 12 reviewer concerns fixed, then the review's 10 more
+
+**Status:** Complete in code; the data steps (rebuild, re-embed, retrain as v1b) must run on the dev PC with the dataset photos. This machine has none (`datasets/cvat/images/`, Roboflow images and `datasets/merged/` are absent). The second review's 10 concerns are fixed too (human: "fix all"; round 2 below). Round 2 hasn't been reviewed again.
+
+**What changed** (since `94ab011`; contract: spec "Contracts: slice 4b, reviewer fixes"; Decision "Slice 4b reviewer fixes")
+- `backend/training/hold_dataset.py`:
+  - `FLAGS` (moved here) and `CROP_PAD`;
+  - `fit_square`, which scales by the full square's side, so clipped crops (all clinbing holds) aren't enlarged (concern 3); `square_crop` uses it;
+  - `FACINGS` and `check_review`, which `build()` calls: bad review entries raise, orphans are printed (concern 7);
+  - `_cvat_detections`: `detections.json` carries `"_model"` (the `best.pt` hash). A different `best.pt` means re-detecting; missing photos are detected or raise `FileNotFoundError` (concern 4);
+  - `build()` skips a source with no photos (concern 9).
+- `backend/training/dino.py`:
+  - std floor `1e-6` (concern 8);
+  - `EMBEDDINGS` is now `embeddings_dinov2_vits14_fit224_pad0.15.npz`, and `embed` prunes the cache (concern 11);
+  - `VERSION = "v1b"`: `prelabels_v1b.jsonl`, `hold_head_v1b.pt` (concern 12).
+- `backend/training/review_grid.py`:
+  - `review_set` picks by sha1 of seed and id (concern 1);
+  - `correct`: macro/volume → other type gives an unknown facing (concern 2); `facing="unknown"` closes the direction flag;
+  - `unflag`, and the `"outline"` fix list with `O` to undo (concern 6);
+  - the end of a fix list goes to the index (concern 6);
+  - `type_flag_rate` leaves out confirmed mis-clicks (concern 10);
+  - tiles are made with `fit_square` in `tiles_fit/`; `main` prunes old tiles (concerns 3, 11);
+  - the server applies changes to a copy, then swaps: 409 if the file changed on disk, 500 on a write error, 400 on a `TypeError`; `POST /api/unflag`; the page alerts on no answer (concern 5).
+- `backend/datasets/cvat/detections.json`: `"_model": "84c7c2da06a56981"` added (the local `best.pt`, which made it in 4b).
+- Tests (Tester): the three hold-type test files updated for `FIX_LISTS` gaining `"outline"`, plus new tests for every contract item. Not tested (need data or a browser): the `_cvat_detections` branches, `build()`'s empty-source skip, embed and tile pruning, the page.
+- Spec: contract "slice 4b, reviewer fixes"; Decision "Slice 4b reviewer fixes".
+
+**Round 2** (the second review's concerns, all fixed; contract: spec "slice 4b, reviewer fixes round 2"):
+1. `apply_review` keeps `type_original`, and keeps `not_a_hold` records as type `not_a_hold`; `dino.main` trains only on `HOLD_TYPES`. `summary`'s rate compares against `type_original`, so it survives a rebuild.
+2. `correct`: `U` stores `"facing_unknown": true`, which `open_flags` treats as closing the direction flag and which takes a pinch off `pinch_axis`. Macro/volume → a type not in `NO_FACING` adds a direction flag.
+3. `fit_square`: a side within 1 px (inclusive) of the full square fills `size`, so there's no FILL strip. The Tester caught the exactly-1-px case.
+4. `hold_dataset.MODEL_PATH` (the same env rule as `detection.py`), with no ultralytics import unless detecting; it prints why it detects.
+5. `train_linear`'s floor is `1e-6 · max(1, |mean|)`.
+6. Server: only the save's `OSError` gives 500; the mtime is taken before the read.
+7. The page says "model:". `embed` deletes other `embeddings_dinov2_vits14_*.npz`.
+8. `COARSE` moved to `hold_dataset`; `FACINGS` → `CORRECTION_FACINGS = (*COARSE, *PINCH_AXES)`.
+9. `.gitignore`: `backend/field_captures_scans.zip`.
+10. Tester: round-2 tests, plus the gaps (the `_cvat_detections` branches with a fake `best.pt`, embed pruning, `MODEL_PATH`). Still untested: re-detection itself, tile pruning, `build()`, the page.
+
+**Results**
+- `uv run python -m pytest tests/test_hold_dataset.py tests/test_dino.py tests/test_review_grid.py -q` → 608 passed, 6 skipped (data not on this machine).
+- Full suite: `uv run python -m pytest` → 1999 passed, 7 skipped, 2 xfailed (11m05s).
+- No scale, angle, bolt, detection or app changes, so no accuracy or app checks were needed.
+- Model scores: not re-measured (needs the dataset). The crop change will move v1b's numbers a little from 4b's (field 50.3%, CVAT 48.9%).
+
+**Decisions** (recorded in spec: yes): "Slice 4b reviewer fixes".
+
+**Questions for the human**: none open.
+
+**Known issues / context for the next session**
+- **The second review's concerns**, kept for the record (all fixed in round 2 above):
+  1. **Medium.** `type_flag_rate` falls towards 0% after the next rebuild. `holds.jsonl` already has corrections applied, so a corrected hold's `type` equals its correction and reads as a mis-click; `not_a_hold` records disappear. Fix: keep the original label on the record (e.g. `type_original` from `apply_review`) and compare with that.
+  2. **Low-medium.** A hold corrected from macro/volume gets an unknown facing that no list collects (e.g. 20 macros corrected to jug lose their facing silently). And `U` on a pinch stores `None`, but the `pinch_axis` list keeps any pinch without an axis, so it never empties. Fix: add a direction flag when a type change makes the facing unknown; leave a pinch out of the list once it has a facing correction.
+  3. **Low.** About 16% of crops get a 1 px `FILL` strip: `square_crop_box` rounds to whole pixels but `fit_square` scales by the unrounded side. Fix: an unclipped crop resizes straight to `size × size`.
+  4. **Low.** `_cvat_detections` re-detects silently when `best.pt` changes, imports ultralytics on every build, and follows the `MODEL_PATH` env variable. Fix: print why, and keep a local path constant.
+  5. **Low.** The std floor is absolute (a constant 123.456 column has float32 std 2.3e-5). Fix: `std <= 1e-6 · max(1, |mean|)` (a contract change).
+  6. **Low.** The success reply sits inside the `OSError` catch, so a client disconnecting after a save gets a false "Couldn't save" 500 (no data lost). The mtime is recorded after `load_review`, not before.
+  7. **Low.** The page still labels pre-labels "v1:". Old files are never deleted (below).
+  8. **Nit.** `hold_dataset.FACINGS` shares its name with `hold_type_defs.FACINGS` (different contents) and repeats `COARSE` + `PINCH_AXES` by hand.
+  9. **Process.** `backend/field_captures_scans.zip` (83 MB, #38's scans) is untracked and not ignored; the repo is public. Keep it out of `/checkpoint`, or add an ignore rule (human's call).
+  10. **Test gaps** (Tester, all doable without photos): `embed` pruning with a temp npz; tile pruning; `build()` calling `check_review` and skipping an empty source; the three `_cvat_detections` branches with a fake `run_detection`.
+- **Run order on the dev PC**, from `backend/`:
+  1. `uv run python -m training.hold_dataset`
+  2. `uv run python -m training.dino` (re-embeds everything, about 25 minutes, because the cache name changed; then writes `prelabels_v1b.jsonl`). Until then the grid has no pre-labels and loses "disagreements first".
+  3. `uv run python -m training.review_grid`.
+  4. Once, delete `datasets/merged/tiles/` (`embed` now removes the old `embeddings_dinov2_vits14_sq224.npz` itself). Keep `prelabels_v1.jsonl` and `models/hold_head_v1.pt` only if 4b's v1 is wanted for comparison.
+  - If that PC's `best.pt` differs from this one's (hash `84c7c2da06a56981`), step 1 re-detects all 48 CVAT photos (a few minutes) and rewrites `detections.json`.
+- Held-doc notes for slice 8 (add to 4b's): `decisions.md` should cover `fit_square`'s one scale per box, the hash-picked sample, and `detections.json`'s `_model`.
+
+**Human:** Reviewed: <yes/no> · Notes:
 
 ### 2026-12-11 · Slice 4b: reviewer fixes and the grid review page
 

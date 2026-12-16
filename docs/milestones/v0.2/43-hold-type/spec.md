@@ -386,6 +386,64 @@ Added 2026-12-11; see Decisions → "Slice 4b/4c plan" and the slice 4a entry's 
 - `summary(holds, review)`: per source (`cvat`, then `PUBLIC`), `total`, `seen`, the count per flag, `type_flag_rate` (type flags / seen, `null` when none seen) and per type `{type, total, unseen}`; plus `fix`: the length of each fix list.
 - `make_handler(holds, prelabels, review_path, tiles)`: `GET /api/summary`, `GET /api/screen?source=&type=`, `GET /api/fix?list=`, `GET /tile/<name>` (only names inside `tiles`), `POST /api/screen {"ids", "flags"}`, `POST /api/correct {"id", "type"?, "facing"?}`. A bad request is a 400 with `{"error"}`, and nothing is saved. Every successful POST writes `review_path` straight away.
 
+### Contracts (for the Tester): slice 4b, reviewer fixes
+Added 2026-12-16 (human: fix all 12 of the 4b reviewer's concerns). Where this differs from the "slice 4b" contract above, this one wins.
+
+**`training/hold_dataset.py`:**
+- `FLAGS = ("type", "direction", "outline")` and `CROP_PAD = 0.15` live here (`review_grid.FLAGS` is the same tuple). `square_crop_box`'s and `square_crop`'s default `pad` is `CROP_PAD`.
+- `fit_square(crop, box, size, pad=CROP_PAD) -> PIL.Image` (concern 3): `crop` is a `square_crop_box` crop, possibly clipped by the photo edge. It's scaled by `size / side`, where `side = max(box w, box h) · (1 + 2·pad)` is the **full** square's side before clipping. It's centred on a `size × size` `FILL` RGB image, each side capped at `size` (at least 1 px). So a hold whose box fills its photo has the same scale as one with margin all round, and isn't enlarged: e.g. a 100×60 photo with box `[0, 0, 100, 60]` at size 130 gives the photo 100×60 px in the middle, `FILL` round it.
+- `square_crop(im, box, size, pad)` is `fit_square(im.crop(square_crop_box(box, *im.size, pad)), box, size, pad)`.
+- `FACINGS = ("up", "side", "down", "none", "vertical", "horizontal")`.
+- `check_review(review, ids: set[str]) -> list[str]` (concern 7): `ValueError` when a correction's `"type"` isn't in `HOLD_TYPES` or `"not_a_hold"`, a correction's `"facing"` isn't in `FACINGS` or `null`, or a hold's flags aren't all in `FLAGS`. Returns, sorted, the ids in `seen`, `flags` or `corrections` that aren't in `ids` (orphans, e.g. an outline moved in CVAT). Any key of `review` may be missing. `build()` calls it before `apply_review` and prints the orphans' count.
+- `datasets/cvat/detections.json` has a `"_model"` key (concern 4): the first 16 hex digits of the SHA-256 of the `best.pt` that made it. When `best.pt` is present and its hash differs, every CVAT photo is detected again. Photos missing from the file are detected and added; without `best.pt` that raises `FileNotFoundError` naming the count. Without `best.pt` and with every photo present, the file is used as it is.
+- `build()` skips a source with no photos (concern 9).
+
+**`training/dino.py`:**
+- `train_linear`: a feature whose training standard deviation is `≤ 1e-6` gets std 1 (concern 8; was exactly 0).
+- `EMBEDDINGS` is `embeddings_dinov2_vits14_fit224_pad0.15.npz` (concern 11). After `embed(records)`, the cache file holds only those records' crops.
+- `VERSION = "v1b"`; `PRELABELS` is `datasets/merged/prelabels_v1b.jsonl`, `WEIGHTS` `models/hold_head_v1b.pt` (concern 12). Each later version gets its own names.
+
+**`training/review_grid.py`:**
+- `review_set` (concern 1): from each public source, the `min(n, available)` records with the lowest `sha1(f"{seed}:{id}")` hex digest. So removing one record from a source changes at most one of that source's `n` (the next-lowest takes its place), and adding one changes at most one. The other "slice 4b" properties still hold.
+- `correct` (concerns 2, 6), on top of the "slice 4b" rules:
+  - With no facing given, a hold whose `current` type was `macro` or `volume` corrected to another type gets facing `None` (unknown): its `"none"` came from the type, not the hold.
+  - `facing="unknown"` stores `"facing": null` and removes the hold's `"direction"` flag (its other flags stay; an empty list removes the entry). It's allowed for every type.
+- `unflag(review, id, flag)`: removes `flag` from the hold's flags; an empty list removes the entry; a hold without that flag is unchanged. A flag not in `FLAGS` raises `ValueError`.
+- `FIX_LISTS = ("type", "direction", "pinch_axis", "outline")`. `fix_list(..., "outline")` is holds with an open `"outline"` flag, by `image` then `id`.
+- `summary`'s `type_flag_rate` (concern 10): holds seen with a `"type"` flag, **less** those whose correction's `"type"` equals the record's own `type` (a mis-click, confirmed right), over holds seen. `flags` still counts every flag.
+- `TILES` is `datasets/merged/tiles_fit`; tiles are made with `fit_square` (concern 3). `main` deletes tiles of holds no longer under review (concern 11).
+- Server (concern 5):
+  - `POST /api/unflag {"id", "flag"}`, answered like `/api/correct` (the hold's view).
+  - A request body whose ids aren't strings (a `TypeError`) is a 400.
+  - A change is applied to a copy and kept only once `review_path` is written. If the write fails (`OSError`), the answer is a 500 with `{"error"}` and the page's state is unchanged.
+  - If `review_path` changed on disk since this handler last read or wrote it (another review page), a POST is refused with 409 `{"error"}`, and nothing is saved.
+- Page: a failed request or no answer shows an alert; the fix view's `U` stores facing unknown; the end of a fix list returns to the index; the outline list's `O` removes the flag.
+
+### Contracts (for the Tester): slice 4b, reviewer fixes round 2
+Added 2026-12-16 (human: "fix all" of the second review's 10 concerns). Where this differs from the two sections above, this one wins.
+
+**`training/hold_dataset.py`:**
+- `apply_review` (concern 1): every output record gets `type_original`, its `type` before the review. A `"not_a_hold"` correction **no longer removes the record**: it becomes `type: "not_a_hold"`, `type2: null`, `label_source: "human"`, like any type correction. So the review sample and its error rate don't shift when the dataset is rebuilt. Training leaves those records out (`dino.main` trains only on types in `HOLD_TYPES`).
+- `open_flags`: a `"direction"` flag is also closed by a correction with `"facing_unknown": true`.
+- `COARSE = ("up", "side", "down", "none")` lives here (`dino.COARSE` is the same tuple). `FACINGS` is renamed `CORRECTION_FACINGS = (*COARSE, *PINCH_AXES)` (concern 8; `hold_type_defs.FACINGS` is a different list). `check_review` uses it.
+- `fit_square` (concern 3): a crop side within 1 px (inclusive: each end of `square_crop_box` rounds) of the full square's side (`max(box w, box h) · (1 + 2·pad)`) is scaled to exactly `size`. So an unclipped crop fills the output with no `FILL` strip. Other sides are as before.
+- `MODEL_PATH` (concern 4): `Path(os.getenv("MODEL_PATH", BACKEND / "models" / "best.pt"))`, the same file `wall_analysis.detection` uses. `_cvat_detections` uses it without importing that module, unless it has photos to detect. It prints a line when it re-detects every photo (the model changed) or detects missing ones.
+
+**`training/dino.py`:**
+- `train_linear` (concern 5): a feature's std is replaced by 1 when it is `≤ 1e-6 · max(1, |mean|)` (the column's training mean). So a constant column of 123.456 (float32 std ~2e-5) gets std 1, and a real feature keeps its std.
+- `embed` deletes other `embeddings_dinov2_vits14_*.npz` files beside `EMBEDDINGS` (caches made with other crop settings).
+
+**`training/review_grid.py`:**
+- `correct` (concern 2):
+  - `facing="unknown"` stores `"facing": null, "facing_unknown": true` and **no longer removes the direction flag** from `flags`; `open_flags` treats it as closed. Any later facing correction or rule-set facing removes `facing_unknown`.
+  - With no facing given, a hold whose `current` type was `macro` or `volume`, corrected to a type not in `dino.NO_FACING`, also gets a `"direction"` flag added (in `FLAGS` order, once). So the direction pass asks for its facing.
+- `fix_list(..., "pinch_axis")` leaves out holds whose correction has `"facing_unknown": true`.
+- `summary`'s `type_flag_rate` compares a correction's type with the record's `type_original` (its `type` when there's no `type_original`).
+- Server (concern 6):
+  - Only an `OSError` from the save itself gives the 500.
+  - The handler takes the file's mtime **before** reading it.
+- Page: the pre-label is labelled "model:" (concern 7). The response keys `v1` and `v1_p` are unchanged.
+
 ### Contracts (for the Tester): slice 2, orientation
 Added 2026-12-01; see Decisions → "Type as mounted, then facing" and "Slice 2 orientation: how".
 
@@ -655,5 +713,6 @@ If slices 5 and 6 can't beat the target: **fallback** to Roboflow Train on a Rob
   - **4b:** the 14 reviewer fixes; a new dev-only review page `training/review_grid.py` (grid view that only flags, plus a fix view for the correction passes); flags and corrections in tracked files under `backend/datasets/review/`, applied by `hold_dataset`; flagged holds exported to `backend/datasets/flagged/<flag>/`. Contract: "slice 4b".
   - **The human's pass, between 4b and 4c:** all of CVAT in the grid; the 130 CVAT pinch axes and the "wrong type" flags in the fix view; a random 250 per public source in the grid, which also gives each source's label error rate.
   - **4c:** v2 on the corrected CVAT, then each public source added one at a time and kept only if it raises both the field-capture and the CVAT scores.
+- **Slice 4b reviewer fixes** (human, 2026-12-16: "fix all"): all 12 of the 4b reviewer's concerns fixed before the review pass, including the two the agent proposed to defer or skip (4: detections tied to `best.pt`; 11: cache and tile names, pruning). Contract: "slice 4b, reviewer fixes". Agent's calls: hash-picked sample (sha1 of seed and id); `fit_square` scales by the full square's side; outline flags get their own fix list for undoing; the pre-cropped clinbing scale change means v1 is retrained as `v1b`.
   - **Real detector classes for CVAT** (fix 5): `best.pt` is copied from the main checkout into this worktree's `backend/models/` (gitignored), the detector is run on the CVAT photos, and each outline takes the class of the detection it overlaps most (IoU ≥ 0.5), else `HOLD`.
   - **CVAT `Side` left/right waits for slice 5** (agent's recommendation, not objected to): facing isn't usable yet and 4b is about types.

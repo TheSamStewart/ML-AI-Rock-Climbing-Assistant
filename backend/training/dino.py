@@ -20,18 +20,21 @@ import numpy as np
 import torch
 
 from accuracy_checks import hold_type_metrics as metrics
-from training.hold_dataset import BACKEND, CAPTURES, DATASETS, OUT, _open, box_key, coarse_facing, group_folds, square_crop
+from training.hold_dataset import (BACKEND, CAPTURES, COARSE, CROP_PAD, DATASETS, OUT, _open, box_key,
+                                   coarse_facing, group_folds, square_crop)
 from wall_analysis.hold_type_defs import HOLD_TYPES
 
 MODEL = "dinov2_vits14"
 SIZE = 224   #DINOv2's training resolution; a multiple of its 14 px patch
-#Keyed by crop (image and box); the name carries the crop settings ("sq" =
-#square_crop, padded to square), so changing them starts a new cache.
-EMBEDDINGS = DATASETS / "merged" / f"embeddings_{MODEL}_sq{SIZE}.npz"
-PRELABELS = DATASETS / "merged" / "prelabels_v1.jsonl"
-WEIGHTS = BACKEND / "models" / "hold_head_v1.pt"
+#Keyed by crop (image and box); the name carries the crop settings ("fit" =
+#square_crop at one scale per box, padded to square; "pad" = CROP_PAD), so
+#changing them starts a new cache.
+EMBEDDINGS = DATASETS / "merged" / f"embeddings_{MODEL}_fit{SIZE}_pad{CROP_PAD:g}.npz"
+#v1b: v1 retrained after the slice 4b fixes. Each version keeps its own files.
+VERSION = "v1b"
+PRELABELS = DATASETS / "merged" / f"prelabels_{VERSION}.jsonl"
+WEIGHTS = BACKEND / "models" / f"hold_head_{VERSION}.pt"
 HAIKU = Path(tempfile.gettempdir()) / "eval_hold_type"
-COARSE = ("up", "side", "down", "none")
 #Types whose facing is trained and scored: jib facings are unreliable to read,
 #macro and volume are always none, and a pinch has an axis instead.
 NO_FACING = ("jib", "macro", "volume", "pinch")
@@ -45,7 +48,9 @@ def load_records() -> list[dict]:
 
 
 def embed(records: list[dict]) -> np.ndarray:
-    """(n, 384) DINOv2 CLS embeddings, cached by crop; each image is opened once."""
+    """(n, 384) DINOv2 CLS embeddings, cached by crop; each image is opened once.
+    The saved cache holds only these records' crops, so it doesn't grow with
+    every outline that has since changed."""
     cache = dict(np.load(EMBEDDINGS)) if EMBEDDINGS.exists() else {}
     cached = {i: v for i, v in zip(cache.get("ids", []), cache.get("emb", []))}
     keys = [box_key(r["image"], r["box"]) for r in records]
@@ -78,8 +83,13 @@ def embed(records: list[dict]) -> np.ndarray:
                 print(f"  embedded {len(cached)} of {len(records)}", flush=True)
         if batch:
             flush()
-        ids = list(cached)
+    if todo or len(cached) > len(set(keys)):
+        ids = list(dict.fromkeys(keys))
         np.savez(EMBEDDINGS, ids=np.array(ids), emb=np.stack([cached[i] for i in ids]))
+    #Caches made with other crop settings can't be reused.
+    for old in EMBEDDINGS.parent.glob(f"embeddings_{MODEL}_*.npz"):
+        if old != EMBEDDINGS:
+            old.unlink()
     return np.stack([cached[k] for k in keys])
 
 
@@ -98,7 +108,9 @@ def train_linear(x: np.ndarray, y: np.ndarray, n_classes: int, steps: int = 300,
     torch.manual_seed(seed)
     mean, std = x.mean(0), x.std(0)
     #A feature that never varies in training is left unscaled, not divided by ~0.
-    std = np.where(std > 0, std, 1.0).astype(x.dtype)
+    #float32 rounding leaves a constant column a std of about 1e-7 of its size
+    #(not exactly 0), so the floor is relative to the column's mean.
+    std = np.where(std > 1e-6 * np.maximum(1.0, np.abs(mean)), std, 1.0).astype(x.dtype)
     xt = torch.from_numpy((x - mean) / std)
     yt = torch.from_numpy(y).long()
     counts = np.bincount(y, minlength=n_classes)
@@ -191,9 +203,10 @@ def main() -> None:
     records = load_records()
     print(f"embedding {len(records)} crops with {MODEL} (cached in {EMBEDDINGS.name})")
     x = features(records, embed(records))
-    #CVAT human labels, less holds flagged wrong type or outline and not yet corrected.
+    #CVAT human labels, less holds flagged wrong type or outline and not yet
+    #corrected, and holds the human found aren't holds.
     train = [i for i, r in enumerate(records) if r["source"] == "cvat" and r["label_source"] == "human"
-             and not {"type", "outline"} & set(r["flags"])]
+             and r["type"] in HOLD_TYPES and not {"type", "outline"} & set(r["flags"])]
     tr = [records[i] for i in train]
     types = [r["type"] for r in tr]
     facings = [None if "direction" in r["flags"] else r["facing_coarse"] for r in tr]
@@ -215,7 +228,7 @@ def main() -> None:
     all_pred = run(heads, x)
     truth, facing_truth = _field_truth()
     field = {_field_key(r): p for r, p in zip(records, all_pred) if r["source"] == "field"}
-    _report("\nField captures, DINOv2 v1", truth,
+    _report(f"\nField captures, DINOv2 {VERSION}", truth,
             {k: {"type": p["type"], "confidence": p["type_p"]} for k, p in field.items()},
             facing_truth, {k: p["facing_coarse"] for k, p in field.items()})
     #Haiku only where its answers were saved, on the same holds as DINOv2 there.
@@ -232,7 +245,7 @@ def main() -> None:
         _report(f"Field captures, Haiku sheets, slice 2 prompt ({len(covered)} captures with saved answers in {HAIKU})",
                 on(truth), haiku, on(facing_truth), haiku_facing)
         if covered != {k[0] for k in truth}:
-            _report("Field captures, DINOv2 v1, the same captures", on(truth),
+            _report(f"Field captures, DINOv2 {VERSION}, the same captures", on(truth),
                     {k: {"type": p["type"], "confidence": p["type_p"]} for k, p in on(field).items()},
                     on(facing_truth), {k: p["facing_coarse"] for k, p in on(field).items()})
 

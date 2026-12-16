@@ -8,8 +8,10 @@ Run from backend/:
     uv run python -m training.hold_dataset
 """
 
+import hashlib
 import json
 import math
+import os
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -19,6 +21,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from accuracy_checks.hold_type_metrics import RESHOTS
+from wall_analysis.hold_type_defs import HOLD_TYPES, PINCH_AXES
 
 BACKEND = Path(__file__).resolve().parents[1]
 DATASETS = BACKEND / "datasets"
@@ -28,6 +31,13 @@ OUT = DATASETS / "merged" / "holds.jsonl"
 REVIEW = DATASETS / "review" / "review.json"
 #The detector's boxes on the CVAT photos, tracked so the build runs without best.pt.
 CVAT_DETECTIONS = DATASETS / "cvat" / "detections.json"
+#The detector's weights, found as wall_analysis.detection finds them (that
+#module isn't imported for this: it loads ultralytics, which is slow).
+MODEL_PATH = Path(os.getenv("MODEL_PATH", BACKEND / "models" / "best.pt"))
+#Flags the human sets in training.review_grid.
+FLAGS = ("type", "direction", "outline")
+#Margin round a hold's box in its square crop, as a fraction of the box's long side.
+CROP_PAD = 0.15
 
 #Earlier sources win when the same photo is in two (see duplicate_groups).
 SOURCES = ("field", "cvat", "maine", "patrick", "capstone", "clinbing")
@@ -101,7 +111,7 @@ def relative_sizes(boxes: list) -> list[float]:
     return (size / np.median(size)).tolist()
 
 
-def square_crop_box(box, width: int, height: int, pad: float = 0.15) -> list[int]:
+def square_crop_box(box, width: int, height: int, pad: float = CROP_PAD) -> list[int]:
     """A square around the box, side max(w, h) * (1 + 2*pad), so the crop keeps
     the hold's shape unstretched. Shifted to stay inside the image where it
     fits, clipped where it doesn't."""
@@ -122,12 +132,26 @@ _RF_SUFFIX = re.compile(r"\.rf\.[0-9a-f]+\.[^.]+$")
 FILL = (124, 116, 104)
 
 
-def square_crop(im: Image.Image, box, size: int, pad: float = 0.15) -> Image.Image:
+def fit_square(crop: Image.Image, box, size: int, pad: float = CROP_PAD) -> Image.Image:
+    """A square_crop_box crop at size x size, centred on FILL. The scale is
+    size over the full square's side (square_crop_box before the photo edge
+    clips it), not over the clipped crop, so a hold that fills its photo
+    isn't enlarged past one with margin all round."""
+    side = max(box[2] - box[0], box[3] - box[1]) * (1 + 2 * pad)
+    #A side within 1 px of the full square is that square, rounded to whole
+    #pixels by square_crop_box (each end rounds, so up to exactly 1 px off):
+    #it fills `size`, leaving no 1 px FILL strip.
+    w, h = (size if abs(n - side) <= 1 + 1e-9 else min(size, max(1, round(n * size / side))) for n in crop.size)
+    out = Image.new("RGB", (size, size), FILL)
+    out.paste(crop.resize((w, h), Image.Resampling.BICUBIC), ((size - w) // 2, (size - h) // 2))
+    return out
+
+
+def square_crop(im: Image.Image, box, size: int, pad: float = CROP_PAD) -> Image.Image:
     """The hold's square crop (square_crop_box) at size x size. Where the photo
-    edge clips the square, the rest is padded with FILL, not stretched, so
-    the hold keeps its shape."""
-    crop = im.crop(square_crop_box(box, *im.size, pad))
-    return ImageOps.pad(crop, (size, size), method=Image.Resampling.BICUBIC, color=FILL)
+    edge clips the square, the rest is padded with FILL, centred, never
+    stretched or enlarged, so the hold keeps its shape and scale."""
+    return fit_square(im.crop(square_crop_box(box, *im.size, pad)), box, size, pad)
 
 
 def box_key(image: str, box) -> str:
@@ -170,21 +194,45 @@ def open_flags(review: dict, rid: str) -> list[str]:
     the outline is fixed in CVAT (which changes the hold's id)."""
     c = review.get("corrections", {}).get(rid, {})
     closed = {"type"} if "type" in c else set()
-    closed |= {"direction"} if c.get("facing") is not None else set()
+    closed |= {"direction"} if c.get("facing") is not None or c.get("facing_unknown") else set()
     return [f for f in review.get("flags", {}).get(rid, []) if f not in closed]
+
+
+#Coarse facings (a pinch's axis aside): what the facing head predicts.
+COARSE = ("up", "side", "down", "none")
+#Facings a correction may store (None = unknown is also allowed).
+CORRECTION_FACINGS = (*COARSE, *PINCH_AXES)
+
+
+def check_review(review: dict, ids: set[str]) -> list[str]:
+    """Raises ValueError on an entry training can't use (a typo'd type, facing
+    or flag), so it fails at the build, not later in training. Returns the
+    reviewed ids no longer in the dataset (e.g. an outline moved in CVAT)."""
+    for rid, c in review.get("corrections", {}).items():
+        if "type" in c and c["type"] not in (*HOLD_TYPES, "not_a_hold"):
+            raise ValueError(f"review.json: {rid}: type {c['type']!r} isn't a hold type")
+        if c.get("facing") not in (*CORRECTION_FACINGS, None):
+            raise ValueError(f"review.json: {rid}: facing {c['facing']!r} isn't a coarse facing")
+    for rid, flags in review.get("flags", {}).items():
+        if not set(flags) <= set(FLAGS):
+            raise ValueError(f"review.json: {rid}: flags {flags} aren't all from {FLAGS}")
+    reviewed = {*review.get("seen", []), *review.get("flags", {}), *review.get("corrections", {})}
+    return sorted(reviewed - ids)
 
 
 def apply_review(records: list[dict], review: dict) -> list[dict]:
     """The human's grid review on the records. A correction's type replaces
-    the label and makes it a human one ("not_a_hold" drops the record); its
-    facing (None = unknown) replaces the coarse facing. `flags` is open_flags."""
+    the label and makes it a human one ("not_a_hold" too: training skips
+    those, but the record stays so the review sample and its error rate don't
+    shift on a rebuild); its facing (None = unknown) replaces the coarse
+    facing. `type_original` keeps the label from before the review. `flags`
+    is open_flags."""
     seen = set(review.get("seen", []))
     out = []
     for r in records:
         c = review.get("corrections", {}).get(r["id"], {})
-        if c.get("type") == "not_a_hold":
-            continue
-        r = {**r, "reviewed": r["id"] in seen or bool(c), "flags": open_flags(review, r["id"])}
+        r = {**r, "type_original": r["type"], "reviewed": r["id"] in seen or bool(c),
+             "flags": open_flags(review, r["id"])}
         if "type" in c:
             r.update(type=c["type"], type2=None, label_source="human")
         if "facing" in c:
@@ -250,13 +298,27 @@ def _field_photos():
 
 
 def _cvat_detections(names: list[str]) -> dict[str, list[dict]]:
-    """The detector's boxes per CVAT photo, in pixels of the upright photo:
-    read from CVAT_DETECTIONS, or found with best.pt and saved there."""
-    if CVAT_DETECTIONS.exists():
-        return json.loads(CVAT_DETECTIONS.read_text(encoding="utf-8"))
+    """The detector's boxes per CVAT photo, in pixels of the upright photo, read
+    from CVAT_DETECTIONS. Its "_model" is the hash of the best.pt that found
+    them: if best.pt is here and differs (a retrained detector), every photo is
+    detected again. Photos missing from the file are detected and added."""
+    found = json.loads(CVAT_DETECTIONS.read_text(encoding="utf-8")) if CVAT_DETECTIONS.exists() else {}
+    if MODEL_PATH.exists():
+        digest = hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest()[:16]
+        if found.get("_model") != digest:
+            if found:
+                print(f"{MODEL_PATH.name} isn't the detector that made {CVAT_DETECTIONS.name}: detecting every CVAT photo again")
+            found = {"_model": digest}
+    todo = [n for n in names if n not in found]
+    if not todo:
+        return found
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(f"{len(todo)} CVAT photos have no saved detections (e.g. {todo[0]}); "
+                                f"detecting them needs {MODEL_PATH}")
+    print(f"detecting {len(todo)} CVAT photos with {MODEL_PATH.name}")
+    #Imported here: ultralytics is slow to load, and only needed to detect.
     from wall_analysis.detection import run_detection
-    found = {}
-    for name in names:
+    for name in todo:
         with _open(DATASETS / "cvat" / "images" / name) as im:
             w, h = im.size
             found[name] = [{"box": [round(v, 1) for v in _poly_box([(p["x"] * w, p["y"] * h) for p in d["polygon"]])],
@@ -355,6 +417,9 @@ def build() -> list[dict]:
     kept_thumbs = np.zeros((0, 1024), dtype=np.float32)
     for source in SOURCES:
         photos = list(_photos(source))
+        if not photos:
+            print(f"{source:9s} no photos")
+            continue
         thumbs = np.stack([_thumbnail(p["image"]) for p in photos]).astype(np.float32)
         dropped = duplicate_groups([p["group"] for p in photos], thumbs, kept_thumbs)
         kept, left_out = Counter(), Counter()
@@ -399,6 +464,10 @@ def build() -> list[dict]:
         print(f"{source:9s} kept {sum(kept.values()):6d} {dict(sorted(kept.items()))}"
               + (f"\n          left out as duplicates of an earlier source: {dict(left_out)}" if left_out else ""))
     review = json.loads(REVIEW.read_text(encoding="utf-8")) if REVIEW.exists() else {}
+    orphans = check_review(review, {r["id"] for r in records})
+    if orphans:
+        print(f"review.json: {len(orphans)} reviewed holds are no longer in the dataset "
+              f"(outline changed in CVAT?), e.g. {orphans[:3]}")
     return apply_review(records, review)
 
 

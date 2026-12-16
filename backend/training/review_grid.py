@@ -3,12 +3,14 @@
 Grid view: one source and type at a time, 50 crops per screen. Click a crop
 whose type is wrong; hover one and press D (direction wrong) or O (outline
 needs re-annotating); Enter accepts the screen. Holds the classifier
-(datasets/merged/prelabels_v1.jsonl) disagrees with come first.
+(training.dino.PRELABELS) disagrees with come first.
 
 Fix view: one flagged hold at a time, for the correction passes: wrong types,
-wrong directions, and CVAT pinches with no axis.
+wrong directions, CVAT pinches with no axis, and outline flags (to undo one
+set by mistake).
 
-Reviewed: all of CVAT, plus a fixed random 250 from each public source (its
+Reviewed: all of CVAT, plus 250 from each public source, picked by a hash of
+each hold's id so the sample stays put when other holds come and go (its
 type-flag rate estimates how often that source's labels are wrong). The field
 captures are the test set and are labelled with accuracy_checks.label_hold_types.
 
@@ -24,9 +26,9 @@ Usage (from backend/, after training.hold_dataset and training.dino):
 """
 
 import argparse
+import copy
 import hashlib
 import json
-import random
 import shutil
 import threading
 import webbrowser
@@ -35,20 +37,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import ImageDraw
 
 from accuracy_checks.label_hold_types import write_atomic
-from training.dino import COARSE, PRELABELS, load_records
-from training.hold_dataset import BACKEND, DATASETS, FILL, REVIEW, _open, open_flags, square_crop_box
+from training.dino import COARSE, NO_FACING, PRELABELS, load_records
+from training.hold_dataset import BACKEND, DATASETS, FLAGS, REVIEW, _open, fit_square, open_flags, square_crop_box
 from wall_analysis.hold_type_defs import HOLD_TYPES, PINCH_AXES
 
-FLAGS = ("type", "direction", "outline")
-FIX_LISTS = ("type", "direction", "pinch_axis")
+FIX_LISTS = ("type", "direction", "pinch_axis", "outline")
 PUBLIC = ("maine", "patrick", "capstone", "clinbing")
 SAMPLE = 250
 SCREEN = 50
 TILE = 192
-TILES = DATASETS / "merged" / "tiles"
+#"fit": tiles at one scale per box (hold_dataset.fit_square); older tiles were made another way.
+TILES = DATASETS / "merged" / "tiles_fit"
 FLAGGED = DATASETS / "flagged"
 
 _lock = threading.Lock()
@@ -63,12 +65,14 @@ def load_review(path: Path = REVIEW) -> dict:
 
 
 def review_set(records: list[dict], n: int = SAMPLE, seed: int = 0) -> list[dict]:
-    """Every CVAT hold, plus a random n from each public source. Each source
-    has its own seeded generator, so one source changing doesn't move another's sample."""
+    """Every CVAT hold, plus n from each public source: the n with the lowest
+    hash of (seed, id). A hold's hash doesn't depend on any other hold, so
+    adding or dropping one record changes at most one place in the sample,
+    and one source never moves another's."""
     out = [r for r in records if r["source"] == "cvat"]
+    rank = lambda r: hashlib.sha1(f"{seed}:{r['id']}".encode()).hexdigest()
     for source in PUBLIC:
-        pool = sorted((r for r in records if r["source"] == source), key=lambda r: r["id"])
-        out += random.Random(f"{seed}:{source}").sample(pool, min(n, len(pool)))
+        out += sorted((r for r in records if r["source"] == source), key=rank)[:n]
     return out
 
 
@@ -123,9 +127,14 @@ def submit_screen(review: dict, ids: list[str], flags: dict, allowed: set[str]) 
 
 
 def correct(review: dict, r: dict, hold_type: str | None = None, facing: str | None = None) -> None:
-    """Stores the human's correction of one hold. "not_a_hold" drops it. A new
-    type takes "none" if it's a macro or volume, and loses a facing its rules
-    don't allow (it becomes unknown)."""
+    """Stores the human's correction of one hold. "not_a_hold" replaces it. A
+    new type takes "none" if it's a macro or volume. It loses a facing its
+    rules don't allow, and a macro's or volume's "none" (set by the type, not
+    read from the hold); either becomes unknown. A hold leaving macro / volume
+    for a type whose facing is trained gets a direction flag, so the
+    direction pass asks for it. Facing "unknown" stores unknown with
+    "facing_unknown": the human looked and can't tell, which closes the
+    direction flag and takes a pinch off the axis list."""
     c = dict(review["corrections"].get(r["id"], {}))
     if hold_type == "not_a_hold":
         review["corrections"][r["id"]] = {"type": "not_a_hold"}
@@ -134,27 +143,48 @@ def correct(review: dict, r: dict, hold_type: str | None = None, facing: str | N
         raise ValueError(f"type must be one of {HOLD_TYPES} or not_a_hold")
     if hold_type is None and facing is None:
         raise ValueError("give a type or a facing")
-    t = hold_type or current(r, review)[0]
+    old_type, old_facing = current(r, review)
+    t = hold_type or old_type
     if hold_type is not None:
         c["type"] = hold_type
-    if facing is not None:
+    if facing == "unknown":
+        c.update(facing=None, facing_unknown=True)
+    elif facing is not None:
         if not facing_ok(t, facing):
             raise ValueError(f"facing {facing!r} isn't allowed for a {t}")
         c["facing"] = facing
+        c.pop("facing_unknown", None)
     elif t in ("macro", "volume"):
         c["facing"] = "none"
-    elif not facing_ok(t, current(r, review)[1]):
+        c.pop("facing_unknown", None)
+    elif old_type in ("macro", "volume") or not facing_ok(t, old_facing):
         c["facing"] = None
+        c.pop("facing_unknown", None)
+        flags = review["flags"].get(r["id"], [])
+        if old_type in ("macro", "volume") and t not in NO_FACING and "direction" not in flags:
+            review["flags"][r["id"]] = sorted([*flags, "direction"], key=FLAGS.index)
     review["corrections"][r["id"]] = c
 
 
+def unflag(review: dict, rid: str, flag: str) -> None:
+    """Removes one flag from a hold (a mistaken one, or one the human has dealt with)."""
+    if flag not in FLAGS:
+        raise ValueError(f"flag must be one of {FLAGS}")
+    left = [f for f in review["flags"].get(rid, []) if f != flag]
+    if left:
+        review["flags"][rid] = left
+    else:
+        review["flags"].pop(rid, None)
+
+
 def fix_list(holds: list[dict], review: dict, name: str) -> list[dict]:
-    """The holds for one correction pass, by photo: open type or direction
-    flags, or CVAT pinches with no axis yet."""
+    """The holds for one correction pass, by photo: open type, direction or
+    outline flags, or CVAT pinches with no axis yet (and not marked "can't tell")."""
     if name == "pinch_axis":
         pick = [r for r in holds if r["source"] == "cvat" and current(r, review)[0] == "pinch"
-                and current(r, review)[1] not in PINCH_AXES]
-    elif name in ("type", "direction"):
+                and current(r, review)[1] not in PINCH_AXES
+                and not review["corrections"].get(r["id"], {}).get("facing_unknown")]
+    elif name in ("type", "direction", "outline"):
         pick = [r for r in holds if name in open_flags(review, r["id"])]
     else:
         raise ValueError(f"list must be one of {FIX_LISTS}")
@@ -182,8 +212,7 @@ def make_tiles(holds: list[dict], folder: Path = TILES) -> None:
                 b = r["box"]
                 ImageDraw.Draw(crop).rectangle((b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0), outline=(255, 0, 255),
                                                width=max(2, round(max(crop.size) / 90)))
-                ImageOps.pad(crop, (TILE, TILE), method=Image.Resampling.BICUBIC, color=FILL).save(
-                    folder / tile_name(r["id"]), quality=88)
+                fit_square(crop, b, TILE).save(folder / tile_name(r["id"]), quality=88)
         if n % 100 == 0:
             print(f"  tiles: {n} of {len(by_image)} photos", flush=True)
 
@@ -220,12 +249,21 @@ def load_prelabels(path: Path = PRELABELS) -> dict[str, dict]:
 
 
 def summary(holds: list[dict], review: dict) -> dict:
+    """Per source: progress, flag counts, and the type-flag rate: type flags
+    over holds seen, less flags the fix view later found were mis-clicks (the
+    original type confirmed). Flags not yet fixed still count, so it's an
+    upper bound until the type pass is done."""
     seen = set(review["seen"])
     sources = []
     for source in ("cvat", *PUBLIC):
         mine = [r for r in holds if r["source"] == source]
         n_seen = sum(r["id"] in seen for r in mine)
         flags = {f: sum(f in review["flags"].get(r["id"], []) for r in mine) for f in FLAGS}
+        #Against the label from before the review: a rebuilt holds.jsonl
+        #already carries the corrections in "type".
+        wrong = sum("type" in review["flags"].get(r["id"], [])
+                    and review["corrections"].get(r["id"], {}).get("type") != r.get("type_original", r["type"])
+                    for r in mine)
         types = {}
         for r in mine:
             t = current(r, review)[0]
@@ -234,15 +272,23 @@ def summary(holds: list[dict], review: dict) -> dict:
                 row["total"] += 1
                 row["unseen"] += r["id"] not in seen
         sources.append({"source": source, "total": len(mine), "seen": n_seen, "flags": flags,
-                        "type_flag_rate": flags["type"] / n_seen if n_seen else None,
+                        "type_flag_rate": wrong / n_seen if n_seen else None,
                         "types": [types[t] for t in HOLD_TYPES if t in types]})
     return {"sources": sources, "fix": {name: len(fix_list(holds, review, name)) for name in FIX_LISTS}}
 
 
 # ----------------------------------------------------------------------- server
 
+def _mtime(path: Path) -> int | None:
+    return path.stat().st_mtime_ns if path.exists() else None
+
+
 def make_handler(holds: list[dict], prelabels: dict, review_path: Path = REVIEW, tiles: Path = TILES):
     by_id = {r["id"]: r for r in holds}
+    #The file as this page last read or wrote it: anything else changing it
+    #(a second review page) is refused rather than overwritten. Taken before
+    #the read, so a write in between shows as a change, not a lost one.
+    saved = {"mtime": _mtime(review_path)}
     review = load_review(review_path)
 
     def view(r: dict) -> dict:
@@ -300,22 +346,43 @@ def make_handler(holds: list[dict], prelabels: dict, review_path: Path = REVIEW,
             try:
                 body = json.loads(raw or b"{}")
                 with _lock:
+                    #Changes go to a copy, which replaces the review only once
+                    #it's on disk: a failed save leaves the page and file agreeing.
+                    new = copy.deepcopy(review)
+                    r = None
                     if path == "/api/screen":
-                        submit_screen(review, body.get("ids"), body.get("flags", {}), set(by_id))
-                        out = {"ok": True}
-                    elif path == "/api/correct":
+                        submit_screen(new, body.get("ids"), body.get("flags", {}), set(by_id))
+                    elif path in ("/api/correct", "/api/unflag"):
                         r = by_id.get(body.get("id"))
                         if r is None:
                             raise ValueError("unknown hold")
-                        correct(review, r, body.get("type"), body.get("facing"))
-                        out = view(r)
+                        if path == "/api/correct":
+                            correct(new, r, body.get("type"), body.get("facing"))
+                        else:
+                            unflag(new, r["id"], body.get("flag"))
                     else:
                         self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
                         return
-                    review_path.parent.mkdir(parents=True, exist_ok=True)
-                    write_atomic(review_path, review)
+                    if _mtime(review_path) != saved["mtime"]:
+                        self._json(HTTPStatus.CONFLICT, {"error": f"{review_path.name} was changed by something else "
+                                   "(another review page?). Nothing was saved: close the other one, then restart this."})
+                        return
+                    #Only the save's own errors: a client gone after a good
+                    #save (also an OSError) mustn't be told the save failed.
+                    try:
+                        review_path.parent.mkdir(parents=True, exist_ok=True)
+                        write_atomic(review_path, new)
+                    except OSError as e:
+                        self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                   {"error": f"Couldn't save {review_path.name} ({e}). Nothing was changed: "
+                                             "close it if it's open elsewhere, then try again."})
+                        return
+                    saved["mtime"] = _mtime(review_path)
+                    review.clear()
+                    review.update(new)
+                    out = {"ok": True} if r is None else view(r)
                 self._json(HTTPStatus.OK, out)
-            except (ValueError, AttributeError) as e:
+            except (ValueError, AttributeError, TypeError) as e:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
 
     return Handler
@@ -337,6 +404,11 @@ def main() -> None:
     prelabels = load_prelabels()
     print(f"{len(holds)} holds under review; {sum(r['id'] in prelabels for r in holds)} have a classifier guess")
     make_tiles(holds)
+    #Tiles of holds no longer under review (outline moved, record dropped).
+    keep = {tile_name(r["id"]) for r in holds}
+    for p in TILES.glob("*.jpg"):
+        if p.name not in keep:
+            p.unlink()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(holds, prelabels))
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Reviewing at {url}  (Ctrl+C to stop; every screen is saved as you go)")
@@ -386,7 +458,13 @@ kbd { background:var(--panel); border:1px solid var(--line); border-radius:4px; 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const api = async (path, body) => {
-  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  let r;
+  try {
+    r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  } catch (err) {
+    alert("The review server didn't answer, so this wasn't saved. Is it still running?");
+    throw err;
+  }
   const d = await r.json();
   if (!r.ok) { alert(d.error); throw new Error(d.error); }
   return d;
@@ -395,6 +473,8 @@ let V = null;   // the current view: {mode, ...}
 let TYPES = [];
 const FACING_KEYS = {q:"up", w:"up", e:"up", a:"side", d:"side", s:"none", z:"down", x:"down", c:"down",
                      v:"vertical", h:"horizontal"};
+const LIST_NAMES = {type:"Wrong type", direction:"Wrong direction", pinch_axis:"CVAT pinch axis",
+                    outline:"Outline flags (undo a mistaken one)"};
 const badges = f => `<div class="badges">${f.map(x => `<span class="badge b-${x}">${x}</span>`).join("")}</div>`;
 
 async function index() {
@@ -404,7 +484,7 @@ async function index() {
   $("#main").innerHTML = `
   <p class="muted">Grid: click a crop whose type is wrong; hover and press <kbd>D</kbd> (direction wrong) or <kbd>O</kbd> (outline needs fixing); <kbd>Enter</kbd> accepts the screen.</p>
   <h3>Correction passes</h3><table>${Object.entries(d.fix).map(([k, n]) =>
-    `<tr><td>${{type:"Wrong type", direction:"Wrong direction", pinch_axis:"CVAT pinch axis"}[k]}</td><td>${n} to do</td>
+    `<tr><td>${LIST_NAMES[k]}</td><td>${n} to do</td>
      <td>${n ? `<a onclick="fix('${k}')">start</a>` : ""}</td></tr>`).join("")}</table>
   ${d.sources.map(s => `<h3>${s.source}${s.source === "cvat" ? "" : " (random sample)"}
     <span class="muted">${s.seen} of ${s.total} seen · flags: ${Object.entries(s.flags).map(([f, n]) => `${f} ${n}`).join(", ")} ${pct(s.type_flag_rate)}</span></h3>
@@ -423,7 +503,7 @@ async function grid(source, type) {
 function renderGrid() {
   $("#main").innerHTML = `<div class="grid">${V.holds.map((h, i) => {
     const f = V.flags[h.id];
-    const v1 = h.v1 && h.v1 !== h.type ? `v1: ${h.v1} ${h.v1_p.toFixed(2)}` : "";
+    const v1 = h.v1 && h.v1 !== h.type ? `model: ${h.v1} ${h.v1_p.toFixed(2)}` : "";
     return `<div class="tile ${f.includes("type") ? "type" : ""} ${V.hover === i ? "hover" : ""}" data-i="${i}">
       ${badges(f)}<img src="/tile/${h.tile}" alt=""><div class="cap"><span>${esc(h.type)}${h.facing ? " · " + esc(h.facing) : ""}</span>
       <span class="muted">${esc(v1)}</span></div></div>`;
@@ -456,27 +536,30 @@ async function fix(list) {
 
 function renderFix() {
   const h = V.holds[V.pos];
-  $("#where").textContent = `${{type:"wrong type", direction:"wrong direction", pinch_axis:"CVAT pinch axis"}[V.list]} · ${V.pos + 1} of ${V.holds.length}`;
+  $("#where").textContent = `${LIST_NAMES[V.list]} · ${V.pos + 1} of ${V.holds.length}`;
+  const keys = V.list === "outline"
+    ? `<tr><td><kbd>O</kbd> the outline is fine: remove the flag · <kbd>→</kbd> keep it flagged · <kbd>←</kbd> back · <kbd>Esc</kbd> index</td></tr>`
+    : `<tr><td>${TYPES.map((t, i) => `<kbd>${i + 1}</kbd> ${t}`).join(" ")} <kbd>N</kbd> not a hold</td></tr>
+     <tr><td><kbd>W</kbd> up <kbd>A</kbd>/<kbd>D</kbd> side <kbd>X</kbd> down <kbd>S</kbd> none <kbd>U</kbd> can't tell · pinch: <kbd>V</kbd> vertical <kbd>H</kbd> horizontal</td></tr>
+     <tr><td><kbd>Enter</kbd> the label is right · <kbd>→</kbd> skip · <kbd>←</kbd> back · <kbd>Esc</kbd> index</td></tr>`;
   $("#main").innerHTML = `<div class="fix"><div style="position:relative">${badges(h.flags)}<img src="/tile/${h.tile}" alt=""></div><div>
     <p><b>${esc(h.type)}</b>${h.facing ? " · " + esc(h.facing) : " · facing unknown"}
-       ${h.v1 ? `<span class="muted"> · v1: ${esc(h.v1)} ${h.v1_p.toFixed(2)}</span>` : ""}</p>
+       ${h.v1 ? `<span class="muted"> · model: ${esc(h.v1)} ${h.v1_p.toFixed(2)}</span>` : ""}</p>
     <p class="muted">${esc(h.source)} · ${esc(h.image)}</p>
-    <table class="keys">
-     <tr><td>${TYPES.map((t, i) => `<kbd>${i + 1}</kbd> ${t}`).join(" ")} <kbd>N</kbd> not a hold</td></tr>
-     <tr><td><kbd>W</kbd> up <kbd>A</kbd>/<kbd>D</kbd> side <kbd>X</kbd> down <kbd>S</kbd> none · pinch: <kbd>V</kbd> vertical <kbd>H</kbd> horizontal</td></tr>
-     <tr><td><kbd>Enter</kbd> the label is right · <kbd>→</kbd> skip · <kbd>←</kbd> back · <kbd>Esc</kbd> index</td></tr>
-    </table></div></div>`;
+    <table class="keys">${keys}</table></div></div>`;
 }
 
-async function correctHold(body) {
+async function correctHold(body, path = "/api/correct") {
   const h = V.holds[V.pos];
-  V.holds[V.pos] = await api("/api/correct", {id:h.id, ...body});
+  V.holds[V.pos] = await api(path, {id:h.id, ...body});
   move(1);
 }
 
 function move(step) {
   V.pos += step;
-  if (V.pos >= V.holds.length) return fix(V.list);
+  //The end of the list goes back to the index (which counts what's left),
+  //so holds skipped on purpose aren't shown again straight away.
+  if (V.pos >= V.holds.length) return index();
   V.pos = Math.max(0, V.pos);
   renderFix();
 }
@@ -492,8 +575,15 @@ document.addEventListener("keydown", e => {
     return;
   }
   const h = V.holds[V.pos];
+  if (V.list === "outline") {
+    if (k === "o") correctHold({flag:"outline"}, "/api/unflag");
+    else if (k === "arrowright" || k === " ") { e.preventDefault(); move(1); }
+    else if (k === "arrowleft") { e.preventDefault(); move(-1); }
+    return;
+  }
   const m = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
-  if (m && Number(m[1]) >= 1 && Number(m[1]) <= TYPES.length) correctHold({type:TYPES[Number(m[1]) - 1]});
+  if (k === "u") correctHold({facing:"unknown"});
+  else if (m && Number(m[1]) >= 1 && Number(m[1]) <= TYPES.length) correctHold({type:TYPES[Number(m[1]) - 1]});
   else if (k === "n") correctHold({type:"not_a_hold"});
   else if (FACING_KEYS[k]) correctHold({facing:FACING_KEYS[k]});
   else if (k === "enter") {
